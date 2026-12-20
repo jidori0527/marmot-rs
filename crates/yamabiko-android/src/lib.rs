@@ -24,6 +24,12 @@ static S_SFX: AtomicU64 = AtomicU64::new(0);
 static S_SFRX: AtomicU64 = AtomicU64::new(0);
 static S_SENT: AtomicU64 = AtomicU64::new(0);
 static S_RECV: AtomicU64 = AtomicU64::new(0);
+static S_TX_BYTES: AtomicU64 = AtomicU64::new(0);
+static S_RX_BYTES: AtomicU64 = AtomicU64::new(0);
+static S_SFX_BYTES: AtomicU64 = AtomicU64::new(0);
+static S_SFRX_BYTES: AtomicU64 = AtomicU64::new(0);
+static S_RAW_TX_BYTES: AtomicU64 = AtomicU64::new(0);
+static S_RAW_RX_BYTES: AtomicU64 = AtomicU64::new(0);
 static S_ERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 fn set_err(e: String) {
@@ -35,6 +41,8 @@ fn set_err(e: String) {
 fn reset_stats() {
     for a in [
         &S_TUN_IN, &S_TUN_OUT, &S_V6, &S_TCP_IN, &S_FLOWS, &S_SFX, &S_SFRX, &S_SENT, &S_RECV,
+        &S_TX_BYTES, &S_RX_BYTES, &S_SFX_BYTES, &S_SFRX_BYTES,
+        &S_RAW_TX_BYTES, &S_RAW_RX_BYTES,
     ] {
         a.store(0, Ordering::Relaxed);
     }
@@ -67,7 +75,7 @@ pub fn stats_json() -> String {
         .and_then(|g| g.clone())
         .unwrap_or_default();
     format!(
-        "{{\"up\":{},\"session\":\"{:08x}\",\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"err\":\"{}\"}}",
+        "{{\"up\":{},\"session\":\"{:08x}\",\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"err\":\"{}\"}}",
         S_UP.load(Ordering::Relaxed),
         S_SESSION.load(Ordering::Relaxed),
         S_TUN_IN.load(Ordering::Relaxed),
@@ -79,6 +87,12 @@ pub fn stats_json() -> String {
         S_SFRX.load(Ordering::Relaxed),
         S_SENT.load(Ordering::Relaxed),
         S_RECV.load(Ordering::Relaxed),
+        S_TX_BYTES.load(Ordering::Relaxed),
+        S_RX_BYTES.load(Ordering::Relaxed),
+        S_SFX_BYTES.load(Ordering::Relaxed),
+        S_SFRX_BYTES.load(Ordering::Relaxed),
+        S_RAW_TX_BYTES.load(Ordering::Relaxed),
+        S_RAW_RX_BYTES.load(Ordering::Relaxed),
         json_escape(&err)
     )
 }
@@ -170,6 +184,12 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
     let mut tcp_in = 0u64;
     let mut sfx = 0u64;
     let mut sfrx = 0u64;
+    let mut tx_bytes = 0u64;
+    let mut rx_bytes = 0u64;
+    let mut sfx_bytes = 0u64;
+    let mut sfrx_bytes = 0u64;
+    let mut raw_tx_bytes = 0u64;
+    let mut raw_rx_bytes = 0u64;
     loop {
         if last_report.elapsed() >= Duration::from_secs(5) {
             last_report = StdInstant::now();
@@ -212,6 +232,7 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
         if fds[0].revents & libc::POLLIN != 0 {
             let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
             if n > 0 {
+                tx_bytes += n as u64;
                 let p = &buf[..n as usize];
                 let ver = p[0] >> 4;
                 if ver == 6 {
@@ -222,6 +243,7 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
                     net.input(p);
                 } else {
                     in_pkts += 1;
+                    raw_tx_bytes += p.len() as u64;
                     if let Err(e) = tunnel.send_ip(p) {
                         log(&format!("send_ip: {e}"));
                     }
@@ -235,6 +257,7 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
         let now = StdInstant::now();
         for ip in net.poll(now, &mut conn) {
             out_pkts += 1;
+            rx_bytes += ip.len() as u64;
             unsafe {
                 let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
             }
@@ -246,6 +269,7 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
         conn.send_all(now);
         for p in conn.take_out() {
             sfx += 1;
+            sfx_bytes += p.len() as u64;
             if let Err(e) = tunnel.send_stream(token, &p) {
                 log(&format!("send_stream: {e}"));
             }
@@ -255,6 +279,8 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
             let (ips, streams) = tunnel.poll_mixed(Duration::from_millis(1));
             for ip in ips {
                 out_pkts += 1;
+                rx_bytes += ip.len() as u64;
+                raw_rx_bytes += ip.len() as u64;
                 unsafe {
                     let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
                 }
@@ -262,6 +288,7 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
             for (t, data) in streams {
                 if t == token {
                     sfrx += 1;
+                    sfrx_bytes += data.len() as u64;
                     conn.receive(&data, StdInstant::now());
                 }
             }
@@ -271,12 +298,14 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
             conn.send_all(now);
             for p in conn.take_out() {
                 sfx += 1;
+                sfx_bytes += p.len() as u64;
                 if let Err(e) = tunnel.send_stream(token, &p) {
                     log(&format!("send_stream: {e}"));
                 }
             }
             for ip in net.poll(now, &mut conn) {
                 out_pkts += 1;
+                rx_bytes += ip.len() as u64;
                 unsafe {
                     let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
                 }
@@ -291,6 +320,12 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
         S_SFRX.store(sfrx, Ordering::Relaxed);
         S_SENT.store(tunnel.sent, Ordering::Relaxed);
         S_RECV.store(tunnel.recv, Ordering::Relaxed);
+        S_TX_BYTES.store(tx_bytes, Ordering::Relaxed);
+        S_RX_BYTES.store(rx_bytes, Ordering::Relaxed);
+        S_SFX_BYTES.store(sfx_bytes, Ordering::Relaxed);
+        S_SFRX_BYTES.store(sfrx_bytes, Ordering::Relaxed);
+        S_RAW_TX_BYTES.store(raw_tx_bytes, Ordering::Relaxed);
+        S_RAW_RX_BYTES.store(raw_rx_bytes, Ordering::Relaxed);
         tunnel.idle_tick(Duration::from_millis(0));
     }
     S_UP.store(false, Ordering::Relaxed);

@@ -17,7 +17,9 @@ class RunPage extends StatelessWidget {
       listenable: AppState.instance,
       builder: (context, _) {
         final s = AppState.instance;
-        final err = (s.stats?.err ?? '').isNotEmpty ? s.stats!.err : s.lastError;
+        final err = (s.stats?.err ?? '').isNotEmpty
+            ? s.stats!.err
+            : s.lastError;
         return SafeArea(
           bottom: false,
           child: Column(
@@ -31,7 +33,8 @@ class RunPage extends StatelessWidget {
                     _StatusCard(s: s),
                     if (err.isNotEmpty) _ErrorCard(text: err),
                     _StatsCard(s: s),
-                    if (s.server.isEmpty) _NoNodeCard(onOpenSettings: onOpenSettings),
+                    if (s.server.isEmpty)
+                      _NoNodeCard(onOpenSettings: onOpenSettings),
                     const _CoreCard(),
                   ],
                 ),
@@ -92,9 +95,7 @@ class _StatusCard extends StatelessWidget {
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: connected
-                        ? accent
-                        : YamabikoColors.muted(context),
+                    color: connected ? accent : YamabikoColors.muted(context),
                   ),
                 ),
               ),
@@ -174,9 +175,7 @@ class _StatusCard extends StatelessWidget {
                 child: _kv(
                   context,
                   '收 / 发 数据帧',
-                  connected
-                      ? '${s.stats!.recv} / ${s.stats!.sent}'
-                      : '—',
+                  connected ? '${s.stats!.recv} / ${s.stats!.sent}' : '—',
                 ),
               ),
             ],
@@ -373,8 +372,7 @@ class _StatsCard extends StatelessWidget {
                   spacing: 10,
                   runSpacing: 10,
                   children: [
-                    for (final t in tiles)
-                      SizedBox(width: w, child: t),
+                    for (final t in tiles) SizedBox(width: w, child: t),
                   ],
                 );
               },
@@ -403,17 +401,14 @@ class _NoNodeCard extends StatelessWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              '还没有填写节点信息',
+              '还没有添加节点',
               style: TextStyle(
                 fontSize: 13,
                 color: YamabikoColors.muted(context),
               ),
             ),
           ),
-          TextButton(
-            onPressed: onOpenSettings,
-            child: const Text('去设置'),
-          ),
+          TextButton(onPressed: onOpenSettings, child: const Text('去节点')),
         ],
       ),
     );
@@ -432,11 +427,7 @@ class _CoreCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Icon(
-                Icons.memory,
-                size: 18,
-                color: YamabikoColors.green,
-              ),
+              Icon(Icons.memory, size: 18, color: YamabikoColors.green),
               const SizedBox(width: 8),
               const Text(
                 'Rust 核心',

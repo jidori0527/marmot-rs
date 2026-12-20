@@ -1,9 +1,11 @@
-// Yamabiko Rust — settings: node credentials and the theme.
+// Yamabiko Rust — settings: appearance, design tokens, update check.
 
 import 'package:flutter/material.dart';
 
 import 'app_state.dart';
+import 'design_page.dart';
 import 'theme.dart';
+import 'update.dart';
 import 'widgets.dart';
 
 class SettingsPage extends StatefulWidget {
@@ -14,62 +16,70 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  late final TextEditingController _server;
-  late final TextEditingController _password;
-  late final TextEditingController _sni;
-  bool _obscure = true;
+  bool _checking = false;
 
-  @override
-  void initState() {
-    super.initState();
-    final s = AppState.instance;
-    _server = TextEditingController(text: s.server);
-    _password = TextEditingController(text: s.password);
-    _sni = TextEditingController(text: s.sni);
-  }
-
-  @override
-  void dispose() {
-    _server.dispose();
-    _password.dispose();
-    _sni.dispose();
-    super.dispose();
-  }
-
-  Future<void> _save() async {
-    await AppState.instance.saveConfig(
-      server: _server.text,
-      password: _password.text,
-      sni: _sni.text,
-    );
+  Future<void> _checkUpdates() async {
+    if (_checking) return;
+    setState(() => _checking = true);
+    final info = await fetchLatestRelease();
     if (!mounted) return;
-    FocusScope.of(context).unfocus();
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('已保存')));
+    setState(() => _checking = false);
+    if (info == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('检查更新失败：连不上 GitHub Releases')),
+      );
+      return;
+    }
+    if (compareVersions(info.version, kAppVersion) > 0) {
+      _showRelease(info);
+    } else {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('已是最新版本 $kAppVersion')));
+    }
   }
 
-  InputDecoration _deco(BuildContext context, String label, String hint) {
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    return InputDecoration(
-      labelText: label,
-      hintText: hint,
-      isDense: true,
-      filled: true,
-      fillColor: dark ? YamabikoColors.tileDark : YamabikoColors.tile,
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide.none,
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide.none,
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(14),
-        borderSide: BorderSide(color: YamabikoColors.green, width: 1.5),
+  void _showRelease(ReleaseInfo info) {
+    final notes = info.notes.trim();
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('发现新版本 ${info.version}'),
+        content: SingleChildScrollView(
+          child: Text(
+            notes.isEmpty ? '点「打开下载页」到 GitHub Releases 取新安装包。' : notes,
+            style: const TextStyle(fontSize: 13, height: 1.5),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('稍后'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              final ok = info.url.isNotEmpty
+                  ? await openExternal(info.url)
+                  : false;
+              if (!ok && mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('没能打开浏览器，去 GitHub 找最新 Release')),
+                );
+              }
+            },
+            style: FilledButton.styleFrom(
+              backgroundColor: YamabikoColors.green,
+            ),
+            child: const Text('打开下载页'),
+          ),
+        ],
       ),
     );
+  }
+
+  void _openDesign(BuildContext context) {
+    Navigator.of(context)
+        .push(MaterialPageRoute<void>(builder: (_) => const DesignPage()));
   }
 
   @override
@@ -88,77 +98,6 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: ListView(
                   padding: const EdgeInsets.only(top: 4, bottom: 104),
                   children: [
-                    AppCard(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const SectionHeader('节点'),
-                          const SizedBox(height: 12),
-                          TextField(
-                            controller: _server,
-                            keyboardType: TextInputType.url,
-                            autocorrect: false,
-                            decoration: _deco(
-                              context,
-                              '服务器',
-                              'host:port（节点的公网地址）',
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          TextField(
-                            controller: _password,
-                            obscureText: _obscure,
-                            autocorrect: false,
-                            enableSuggestions: false,
-                            decoration: _deco(context, '密码', '').copyWith(
-                              suffixIcon: IconButton(
-                                tooltip: _obscure ? '显示' : '隐藏',
-                                icon: Icon(
-                                  _obscure
-                                      ? Icons.visibility_outlined
-                                      : Icons.visibility_off_outlined,
-                                  size: 20,
-                                ),
-                                onPressed: () =>
-                                    setState(() => _obscure = !_obscure),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          TextField(
-                            controller: _sni,
-                            autocorrect: false,
-                            decoration: _deco(
-                              context,
-                              'look SNI',
-                              'www.cloudflare.com',
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  '改服务器或密码要在断开后重新启动才会生效。',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: YamabikoColors.muted(context),
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 10),
-                              FilledButton(
-                                onPressed: _save,
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: YamabikoColors.green,
-                                ),
-                                child: const Text('保存'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
                     AppCard(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -197,6 +136,40 @@ class _SettingsPageState extends State<SettingsPage> {
                         ],
                       ),
                     ),
+                    AppCard(
+                      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+                      child: Column(
+                        children: [
+                          _LinkRow(
+                            icon: Icons.tune_rounded,
+                            label: '设计参数',
+                            sub: '圆角 · 字号 · 玻璃材质 · 恢复默认',
+                            onTap: () => _openDesign(context),
+                          ),
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: YamabikoColors.muted(context)
+                                .withValues(alpha: 0.15),
+                          ),
+                          _LinkRow(
+                            icon: Icons.system_update_alt_rounded,
+                            label: '检查更新',
+                            sub: _checking ? '正在检查…' : '来自 GitHub Releases',
+                            trailing: _checking
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : null,
+                            onTap: _checkUpdates,
+                          ),
+                        ],
+                      ),
+                    ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
                       child: Text(
@@ -215,6 +188,71 @@ class _SettingsPageState extends State<SettingsPage> {
           ),
         );
       },
+    );
+  }
+}
+
+class _LinkRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String sub;
+  final Widget? trailing;
+  final VoidCallback onTap;
+  const _LinkRow({
+    required this.icon,
+    required this.label,
+    required this.sub,
+    required this.onTap,
+    this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final muted = YamabikoColors.muted(context);
+    return InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(10, 12, 6, 12),
+        child: Row(
+          children: [
+            Container(
+              width: 36,
+              height: 36,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: YamabikoColors.green.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Icon(icon, size: 19, color: YamabikoColors.green),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    sub,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: muted),
+                  ),
+                ],
+              ),
+            ),
+            if (trailing != null) trailing!,
+            Icon(Icons.chevron_right_rounded, size: 20, color: muted),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -247,9 +285,7 @@ class _PaletteDot extends StatelessWidget {
               color: color,
               shape: BoxShape.circle,
               border: Border.all(
-                color: selected
-                    ? Colors.white
-                    : Colors.transparent,
+                color: selected ? Colors.white : Colors.transparent,
                 width: 3,
               ),
               boxShadow: selected

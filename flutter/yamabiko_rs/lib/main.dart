@@ -10,8 +10,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'app_state.dart';
 import 'design.dart';
 import 'glass.dart';
+import 'nodes_page.dart';
 import 'run_page.dart';
 import 'settings_page.dart';
+import 'traffic_page.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -32,8 +34,7 @@ class YamabikoApp extends StatefulWidget {
   State<YamabikoApp> createState() => _YamabikoAppState();
 }
 
-class _YamabikoAppState extends State<YamabikoApp>
-    with WidgetsBindingObserver {
+class _YamabikoAppState extends State<YamabikoApp> with WidgetsBindingObserver {
   late String _themeMode = AppState.instance.themeMode;
   late String _palette = AppState.instance.palette;
   ThemeData? _light;
@@ -167,8 +168,10 @@ class _MainShellState extends State<MainShell> {
   Widget build(BuildContext context) {
     final tabs = <Widget>[
       ContentWidth(
-        child: RunPage(onOpenSettings: () => setState(() => _index = 1)),
+        child: RunPage(onOpenSettings: () => setState(() => _index = 2)),
       ),
+      const ContentWidth(child: TrafficPage()),
+      const ContentWidth(child: NodesPage()),
       const ContentWidth(child: SettingsPage()),
     ];
     return Scaffold(
@@ -194,6 +197,16 @@ class _MainShellState extends State<MainShell> {
             icon: Icons.grid_view_rounded,
             selectedIcon: Icons.grid_view_rounded,
             label: '仪表盘',
+          ),
+          GlassTabItem(
+            icon: Icons.insights_rounded,
+            selectedIcon: Icons.insights_rounded,
+            label: '流量',
+          ),
+          GlassTabItem(
+            icon: Icons.dns_rounded,
+            selectedIcon: Icons.dns_rounded,
+            label: '节点',
           ),
           GlassTabItem(
             icon: Icons.settings_outlined,

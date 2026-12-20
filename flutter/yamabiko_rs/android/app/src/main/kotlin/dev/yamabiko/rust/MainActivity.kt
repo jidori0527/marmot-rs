@@ -47,6 +47,22 @@ class MainActivity : FlutterActivity() {
                     }
                     "vpnActive" -> result.success(YamabikoRustVpnService.isUp)
                     "stats" -> result.success(RustTunnel.nativeStats())
+                    "openUrl" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        if (url.isEmpty()) {
+                            result.success(false)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             }
