@@ -9,9 +9,12 @@ Flutter + Kotlin + Go 的现有栈。分阶段推进，每个里程碑可验证�
   - [x] 帧编码/解码：DATA/FRAG/KEEPALIVE/PROBE/PROBEREQ/SHAPECFG/FEC*/ACK/STATUS/NACK/KEM/STREAM/PORTS
     —— `crates/tsubasa-core/src/frame.rs`
   - [x] CLI 探针 `tsubasa-cli`：握手 → DATA 帧 → ICMP echo（已对 Go 版 tsubasa-tun 服务端打通，3/3 回包）
-  - [ ] FEC（GF(256) 条纹、repair、NACK/HARQ）
-  - [ ] STREAM 流层（streams 能力，可靠流 + BBR + stripe）
-  - [ ] QUIC look（生产节点 `-look quic` 必须；TLS1.3 ClientHello 伪装 + RFC 9001 Initial）
+  - [x] PQ 混合握手：ML-KEM-768 + X25519 一轮完成（`hybrid.rs`，含 Rust 版 responder）
+  - [x] QUIC look：Chrome ClientHello 模板、QUIC Initial 飞行（chaff 帧）、握手包、短头数据包整形（`mimic/`）
+        —— 已连生产节点实测：look 握手成功、3/3 ICMP（10.9.0.1 与 1.1.1.1 都通，8.7–9 ms）
+  - [x] FEC 帧解码（FecData 内层解包；repair 忽略 / 未做恢复）
+  - [ ] FEC 恢复（GF(256) 条纹、repair、NACK/HARQ）
+  - [ ] STREAM 流层（streams 能力，可靠流 + BBR + stripe + tally，约 4.5k 行 Go 待移植）
   - [ ] 多路径（paths / PORTS / 端口跳跃）
 - **M2 Android**：Kotlin VpnService 薄壳 + JNI 接 Rust core
 - **M3 UI**：Rust UI 对标 2.9.12 的 Flutter 界面（仪表盘、流量、节点、设置、分流、设计参数、玻璃）
@@ -22,6 +25,12 @@ Flutter + Kotlin + Go 的现有栈。分阶段推进，每个里程碑可验证�
 export RUSTUP_HOME=/opt/data/.rustup CARGO_HOME=/opt/data/.cargo
 cargo test --release
 cargo build --release
+```
+
+对生产节点（QUIC look，本机 host 网络）：
+
+```sh
+./target/release/tsubasa-cli --server 127.0.0.1:15300 --look quic --look-name www.cloudflare.com --target 1.1.1.1 --source 10.9.0.2 --count 3
 ```
 
 对测试服务端（无 look）：
