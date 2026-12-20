@@ -5,12 +5,83 @@
 
 use std::net::UdpSocket;
 use std::os::fd::RawFd;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use tsubasa_core::tunnel::Tunnel;
+
+// The service's counters, readable from Kotlin at any time (nativeStats).
+static S_UP: AtomicBool = AtomicBool::new(false);
+static S_SESSION: AtomicU32 = AtomicU32::new(0);
+static S_TUN_IN: AtomicU64 = AtomicU64::new(0);
+static S_TUN_OUT: AtomicU64 = AtomicU64::new(0);
+static S_V6: AtomicU64 = AtomicU64::new(0);
+static S_TCP_IN: AtomicU64 = AtomicU64::new(0);
+static S_FLOWS: AtomicU64 = AtomicU64::new(0);
+static S_SFX: AtomicU64 = AtomicU64::new(0);
+static S_SFRX: AtomicU64 = AtomicU64::new(0);
+static S_SENT: AtomicU64 = AtomicU64::new(0);
+static S_RECV: AtomicU64 = AtomicU64::new(0);
+static S_ERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn set_err(e: String) {
+    if let Ok(mut g) = S_ERR.lock() {
+        *g = Some(e);
+    }
+}
+
+fn reset_stats() {
+    for a in [
+        &S_TUN_IN, &S_TUN_OUT, &S_V6, &S_TCP_IN, &S_FLOWS, &S_SFX, &S_SFRX, &S_SENT, &S_RECV,
+    ] {
+        a.store(0, Ordering::Relaxed);
+    }
+    S_SESSION.store(0, Ordering::Relaxed);
+    S_UP.store(false, Ordering::Relaxed);
+    if let Ok(mut g) = S_ERR.lock() {
+        *g = None;
+    }
+}
+
+fn json_escape(s: &str) -> String {
+    let mut o = String::new();
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
+pub fn stats_json() -> String {
+    let err = S_ERR
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .unwrap_or_default();
+    format!(
+        "{{\"up\":{},\"session\":\"{:08x}\",\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"err\":\"{}\"}}",
+        S_UP.load(Ordering::Relaxed),
+        S_SESSION.load(Ordering::Relaxed),
+        S_TUN_IN.load(Ordering::Relaxed),
+        S_TUN_OUT.load(Ordering::Relaxed),
+        S_V6.load(Ordering::Relaxed),
+        S_TCP_IN.load(Ordering::Relaxed),
+        S_FLOWS.load(Ordering::Relaxed),
+        S_SFX.load(Ordering::Relaxed),
+        S_SFRX.load(Ordering::Relaxed),
+        S_SENT.load(Ordering::Relaxed),
+        S_RECV.load(Ordering::Relaxed),
+        json_escape(&err)
+    )
+}
 
 pub struct Session {
     stop: Arc<AtomicBool>,
@@ -40,25 +111,31 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
     use tsubasa_core::netstack::NetStack;
     use tsubasa_core::stream::{Config as StreamConfig, Conn};
 
+    reset_stats();
     let psk = tsubasa_core::crypto::derive_psk(password.as_bytes());
     let sock = match UdpSocket::bind("0.0.0.0:0") {
         Ok(s) => s,
         Err(e) => {
             log(&format!("bind: {e}"));
+            set_err(format!("bind: {e}"));
             return;
         }
     };
     if let Err(e) = sock.connect(server) {
         log(&format!("connect {server}: {e}"));
+        set_err(format!("connect: {e}"));
         return;
     }
     let mut tunnel = match Tunnel::connect_look(sock, psk, sni, Duration::from_secs(15)) {
         Ok(t) => t,
         Err(e) => {
             log(&format!("handshake: {e}"));
+            set_err(format!("handshake: {e}"));
             return;
         }
     };
+    S_SESSION.store(tunnel.session.id(), Ordering::Relaxed);
+    S_UP.store(true, Ordering::Relaxed);
     log(&format!(
         "tunnel up: session {:08x} caps {:x}",
         tunnel.session.id(),
@@ -205,8 +282,18 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
                 }
             }
         }
+        S_TUN_IN.store(in_pkts, Ordering::Relaxed);
+        S_TUN_OUT.store(out_pkts, Ordering::Relaxed);
+        S_V6.store(v6_skipped, Ordering::Relaxed);
+        S_TCP_IN.store(tcp_in, Ordering::Relaxed);
+        S_FLOWS.store(net.flows() as u64, Ordering::Relaxed);
+        S_SFX.store(sfx, Ordering::Relaxed);
+        S_SFRX.store(sfrx, Ordering::Relaxed);
+        S_SENT.store(tunnel.sent, Ordering::Relaxed);
+        S_RECV.store(tunnel.recv, Ordering::Relaxed);
         tunnel.idle_tick(Duration::from_millis(0));
     }
+    S_UP.store(false, Ordering::Relaxed);
     log("tunnel stopped");
 }
 
@@ -243,6 +330,17 @@ mod jni_api {
             join: Some(join),
         });
         Box::into_raw(h) as jlong
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeStats(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jstring {
+        match env.new_string(super::stats_json()) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
     }
 
     #[no_mangle]

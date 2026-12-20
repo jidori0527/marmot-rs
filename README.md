@@ -18,8 +18,18 @@ Flutter + Kotlin + Go 的现有栈。分阶段推进，每个里程碑可验证�
         —— 已对生产节点端到端验证：HTTP GET（example.com / neverssl / cloudflare）200/301；200 KB echo 往返 MATCH（51 ms）；
         经 1/9 丢包 UDP 代理仍 MATCH（repairs 53 sent / rebuilt 15）
   - [ ] 多路径（paths / PORTS / 端口跳跃）
-- **M2 Android**：Kotlin VpnService 薄壳 + JNI 接 Rust core
-- **M3 UI**：Rust UI 对标 2.9.12 的 Flutter 界面（仪表盘、流量、节点、设置、分流、设计参数、玻璃）
+- **M2 Android**（`crates/yamabiko-android` + `android/`）
+  - [x] 数据面：`tunnel.rs`（look 握手 + IP-in-DATA + keepalive）、CLI `--tunnel`
+  - [x] JNI + VpnService 薄壳（`dev.yamabiko.rust`，AGP 9.3.1 内置 Kotlin）
+  - [x] 设备端 TCP 走 stream 层：`netstack.rs`（smoltcp 0.12 AnyIP；按「目标 ip:port」listen）
+  - [x] MuMu 实测：Chrome 经隧道加载 example.com；TCP 由 stream 帧承载（`sfx/sfrx > 0`）
+- **M3 UI**（`flutter/yamabiko_rs`，Flutter 3.50）
+  - [x] 仪表盘：状态、开关、会话、运行时长、Rust 核心实时计数（0.5 s 轮询 `nativeStats`）
+  - [x] 设置：服务器 / 密码 / look SNI；主题与调色板（复用 trial 的 theme/glass/design 设计系统）
+  - [x] MuMu 实测：App 里点启动 → look 握手 → Chrome 经隧道加载 example.com；点断开 → `tunnel stopped`
+  - [ ] 流量页 / 节点 / 分流 / 设计参数页与更新检查
+
+## 构建 / 测试
 
 ## 构建 / 测试
 
@@ -53,3 +63,24 @@ docker run -d --name tsubasa-test --privileged --network host \
 
 ./target/release/tsubasa-cli --server 127.0.0.1:25300 --password ... --count 3
 ```
+
+
+## Android / Flutter 构建
+
+```sh
+# 核心库（两个 ABI）
+export RUSTUP_HOME=/opt/data/.rustup CARGO_HOME=/opt/data/.cargo
+cargo build --release --target aarch64-linux-android -p yamabiko-android
+cargo build --release --target x86_64-linux-android -p yamabiko-android
+cp target/aarch64-linux-android/release/libyamabiko_android.so \
+   flutter/yamabiko_rs/android/app/src/main/jniLibs/arm64-v8a/
+cp target/x86_64-linux-android/release/libyamabiko_android.so \
+   flutter/yamabiko_rs/android/app/src/main/jniLibs/x86_64/
+
+# Flutter 壳（方法通道 `yamabiko_rs`：startVpn / stopVpn / vpnActive / stats）
+cd flutter/yamabiko_rs
+flutter build apk --release   # → build/app/outputs/flutter-apk/app-release.apk
+```
+
+`android/`（仓库根）是 M2 的无 UI 纯 Kotlin 壳，保留作最小复现；日常用的是
+`flutter/yamabiko_rs`（同一个 applicationId `dev.yamabiko.rust`，两者互相覆盖安装）。
