@@ -16,7 +16,7 @@
 | 无节点卡片 | ✅ | 点卡片跳到代理 tab |
 | 错误卡片 + 查看核心日志 | ✅ | |
 | 网络速度卡片（↑/↓ 速率、累计、60 s 折线） | ✅ | 来自 TUN 字节计数，0.5 s 采样 |
-| 节点测速卡片（经隧道下载 10 MB、首字节 ms） | ❌ | 核心没有 /speed；App 自身不在隧道内，Dart 侧无法经隧道测速 |
+| 节点测速卡片（经隧道下载 10 MB、首字节 ms） | ✅ | Rust `fetch.rs`：`Conn.open` → HTTP/1.1 GET `http://speed.cloudflare.com/__down?bytes=10MiB`（无 TLS，走 80），TTFB 自 dial 起算，速率 = 字节×8 / 总时长 |
 | 出站模式卡片（规则模式 / 全局模式） | ❌ | 核心无分流（chnroute / 域名规则 / 探测） |
 | 配置卡片（节点名、地址、已激活） | ❌ | 未放；主机/节点名已在状态卡片 |
 | 链路详情折叠行（summary、展开） | ✅ | summary = `<rtt> ms · 质量 X` |
@@ -75,10 +75,16 @@
 - 分流（chnroute 国内网段、域名规则、探测、通道、规则包、拦截）
 - 流量账本（按天/小时/域名/应用统计、直连/代理分类）
 - 逐跳丢包（hops）与 delivered 包计数
-- 节点测速（经隧道流式下载）
 - IPv6（仍跳过，与服务端 IPv4-only TUN 一致）
 - 节点热切换（不断线切换节点）
 - 应用内更新下载/安装
+
+## 0.2.1 新增
+
+- 节点测速：Rust 核心 `fetch.rs`（`FetchJob`/`FetchDrive`，经 `Conn` 流层做一次性 HTTP/1.1 GET）+ JNI `nativeFetch` + MethodChannel `fetch`；App 侧 `AppState.runSpeedTest`；仪表盘 `_SpeedTestCard`（测速 / 重测、`↓ xx Mbps`、`首字节 xx ms · 经隧道下载 10 MB`）
+- 实测：10,485,760 字节 3/3 成功，16.9 / 19.2 / 83.5 Mbps，TTFB 252 / 255 / 443 ms
+- 踩坑记录：流上 `open` 后立刻带 FIN 写请求，服务器会拒掉流（RESET）；请求写出不带 FIN 即可。`fin_recv` 在 FIN 帧到达即置位（可能还有数据在途），判完成要用 `stream_finished`
+- 修：README 链路详情截图上露出的主机地址已打码（删库重建 + 重推 + 重建 Releases）
 
 ## 0.2.0 本轮新增
 

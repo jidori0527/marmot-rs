@@ -17,4 +17,7 @@ object RustTunnel {
 
     /** The core's ring of recent log lines, one per line. */
     external fun nativeLogs(): String?
+
+    /** One HTTP/1.1 GET over the tunnel's stream layer (speed test); blocks. */
+    external fun nativeFetch(addr: String, request: String, maxBytes: Int, timeoutMs: Long): String?
 }
