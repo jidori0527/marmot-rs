@@ -27,6 +27,7 @@ class YamabikoRustVpnService : VpnService() {
         val perAppMode = intent?.getStringExtra("perAppMode") ?: "off"
         val perApp = intent?.getStringArrayListExtra("perApp") ?: arrayListOf()
         val split = intent?.getStringExtra("split") ?: "rule"
+        val tunAddr = intent?.getStringExtra("tunAddr") ?: ""
         if (server.isEmpty() || password.isEmpty()) {
             Log.e(TAG, "missing server/password")
             stopSelf()
@@ -36,7 +37,23 @@ class YamabikoRustVpnService : VpnService() {
         val builder = Builder()
             .setSession("Yamabiko Rust")
             .setMtu(1380)
-            .addAddress("10.9.0.2", 24)
+        // 内网地址 (advanced network options): "a.b.c.d" or "a.b.c.d/len"; blank
+        // keeps the default 10.9.0.2/24. The core's stack uses the same host.
+        val tunCidr = tunAddr.trim()
+        if (tunCidr.contains("/")) {
+            val parts = tunCidr.split("/", limit = 2)
+            val prefix = parts[1].trim().toIntOrNull()?.coerceIn(0, 32)
+            if (parts[0].trim().isNotEmpty() && prefix != null) {
+                builder.addAddress(parts[0].trim(), prefix)
+            } else {
+                builder.addAddress("10.9.0.2", 24)
+            }
+        } else if (tunCidr.isNotEmpty()) {
+            builder.addAddress(tunCidr, 24)
+        } else {
+            builder.addAddress("10.9.0.2", 24)
+        }
+        builder
             .addRoute("0.0.0.0", 0)
             .addDnsServer("1.1.1.1")
             .setBlocking(true)
@@ -83,7 +100,7 @@ class YamabikoRustVpnService : VpnService() {
             return START_NOT_STICKY
         }
         tun = pfd
-        handle = RustTunnel.nativeStart(pfd.fd, server, password, sni, split)
+        handle = RustTunnel.nativeStart(pfd.fd, server, password, sni, split, tunCidr)
         isUp = handle != 0L
         Log.i(TAG, "tunnel started handle=$handle fd=${pfd.fd}")
         return START_STICKY

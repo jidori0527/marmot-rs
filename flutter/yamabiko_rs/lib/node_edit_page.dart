@@ -1,4 +1,4 @@
-// Yamabiko Rust — add / edit one node.
+// Yamabiko Rust — add / edit one node (with 高级网络选项).
 
 import 'package:flutter/material.dart';
 
@@ -29,8 +29,18 @@ class _NodeEditPageState extends State<NodeEditPage> {
   late final TextEditingController _server;
   late final TextEditingController _password;
   late final TextEditingController _sni;
+  late final TextEditingController _hop;
+  late final TextEditingController _tun;
   bool _obscure = true;
   bool _saving = false;
+  bool _advOpen = false;
+
+  // 高级网络选项 — same shape as the trial's node form: 握手伪装 · 伪装协议 ·
+  // 传输策略 · 多路径并发 · 端口跳跃 · TLS 域名 (SNI) · 内网地址.
+  String _look = ''; // '' 关 | 'quic' (Chrome 握手)
+  String _obfs = 'quic'; // quic | tls | none (only when look is off)
+  String _transport = 'auto'; // auto | udp | tcp
+  int _paths = 1;
 
   @override
   void initState() {
@@ -44,6 +54,14 @@ class _NodeEditPageState extends State<NodeEditPage> {
     _sni = TextEditingController(
       text: n == null ? '' : (n.sni == 'www.cloudflare.com' ? '' : n.sni),
     );
+    _hop = TextEditingController(text: n?.hop ?? '');
+    _tun = TextEditingController(text: n?.tunAddr ?? '');
+    if (n != null) {
+      _look = n.look.isNotEmpty ? 'quic' : '';
+      _obfs = !n.obfs ? 'none' : (n.obfsPrefix == 'tls' ? 'tls' : 'quic');
+      _transport = n.transport;
+      _paths = n.paths.clamp(1, 8);
+    }
   }
 
   @override
@@ -52,6 +70,8 @@ class _NodeEditPageState extends State<NodeEditPage> {
     _server.dispose();
     _password.dispose();
     _sni.dispose();
+    _hop.dispose();
+    _tun.dispose();
     super.dispose();
   }
 
@@ -64,15 +84,45 @@ class _NodeEditPageState extends State<NodeEditPage> {
           .showSnackBar(const SnackBar(content: Text('服务器和密码必填')));
       return;
     }
+    final hop = _hop.text.trim();
+    if (hop.isNotEmpty &&
+        !RegExp(r'^\s*\d{1,5}\s*-\s*\d{1,5}\s*$').hasMatch(hop)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('端口跳跃格式：低-高（如 15000-15999）')),
+      );
+      return;
+    }
+    final tun = _tun.text.trim();
+    if (tun.isNotEmpty &&
+        !RegExp(r'^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$').hasMatch(tun)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('内网地址格式：a.b.c.d 或 a.b.c.d/24')),
+      );
+      return;
+    }
+    final sni = _sni.text.trim();
+    final sniEff = (_look.isNotEmpty && sni.isEmpty)
+        ? 'www.cloudflare.com'
+        : sni;
     setState(() => _saving = true);
     final s = AppState.instance;
     final name = _name.text.trim();
+    final obfs = _look.isEmpty && _obfs != 'none';
+    final obfsPrefix = _obfs == 'tls' ? 'tls' : 'none';
+    final look = _look.isEmpty ? '' : (_transport == 'tcp' ? 'tls' : 'quic');
     if (widget.node == null) {
       await s.addNode(
         name: name.isEmpty ? '节点 ${s.nodes.length + 1}' : name,
         server: server,
         password: password,
-        sni: _sni.text,
+        sni: sniEff,
+        tunAddr: tun,
+        obfs: obfs,
+        obfsPrefix: obfsPrefix,
+        paths: _paths,
+        transport: _transport,
+        hop: hop,
+        look: look,
       );
     } else {
       await s.updateNode(
@@ -80,7 +130,14 @@ class _NodeEditPageState extends State<NodeEditPage> {
         name: name.isEmpty ? widget.node!.name : name,
         server: server,
         password: password,
-        sni: _sni.text,
+        sni: sniEff,
+        tunAddr: tun,
+        obfs: obfs,
+        obfsPrefix: obfsPrefix,
+        paths: _paths,
+        transport: _transport,
+        hop: hop,
+        look: look,
       );
     }
     if (!mounted) return;
@@ -138,9 +195,64 @@ class _NodeEditPageState extends State<NodeEditPage> {
     );
   }
 
+  Widget _choice<T extends Object>(
+    BuildContext context,
+    String label,
+    List<T> values,
+    List<String> labels,
+    T value,
+    ValueChanged<T> onChanged,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, bottom: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: YamabikoColors.muted(context),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SegmentedControl<T>(
+            values: values,
+            labels: labels,
+            value: value,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _step(IconData icon, VoidCallback onTap) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        child: Container(
+          width: 34,
+          height: 34,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: YamabikoColors.green.withValues(alpha: 0.12),
+          ),
+          child: Icon(icon, size: 18, color: YamabikoColors.green),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final editing = widget.node != null;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final muted = YamabikoColors.muted(context);
     return LiquidBackdrop(
       child: Scaffold(
         backgroundColor: Colors.transparent,
@@ -159,7 +271,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
                   TextField(
                     controller: _name,
                     textInputAction: TextInputAction.next,
-                    decoration: _deco(context, '名称', '给节点起个名字（可留空）'),
+                    decoration: _deco(context, '节点名称', '给节点起个名字（可留空）'),
                   ),
                   const SizedBox(height: 12),
                   TextField(
@@ -167,7 +279,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
                     keyboardType: TextInputType.url,
                     autocorrect: false,
                     textInputAction: TextInputAction.next,
-                    decoration: _deco(context, '服务器', 'host:port（节点公网地址）'),
+                    decoration: _deco(context, '服务器地址', 'host:port（节点公网地址）'),
                   ),
                   const SizedBox(height: 12),
                   TextField(
@@ -175,8 +287,8 @@ class _NodeEditPageState extends State<NodeEditPage> {
                     obscureText: _obscure,
                     autocorrect: false,
                     enableSuggestions: false,
-                    textInputAction: TextInputAction.next,
-                    decoration: _deco(context, '密码', '').copyWith(
+                    textInputAction: TextInputAction.done,
+                    decoration: _deco(context, '连接密钥', '').copyWith(
                       suffixIcon: IconButton(
                         tooltip: _obscure ? '显示' : '隐藏',
                         icon: Icon(
@@ -189,19 +301,129 @@ class _NodeEditPageState extends State<NodeEditPage> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: _sni,
-                    autocorrect: false,
-                    textInputAction: TextInputAction.done,
-                    onSubmitted: (_) => _save(),
-                    decoration: _deco(
-                      context,
-                      'look SNI',
-                      '默认 www.cloudflare.com',
+                  const SizedBox(height: 6),
+                  InkWell(
+                    onTap: () => setState(() => _advOpen = !_advOpen),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              '高级网络选项',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Icon(
+                            _advOpen
+                                ? Icons.keyboard_arrow_up
+                                : Icons.keyboard_arrow_down,
+                            color: YamabikoColors.green,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 16),
+                  if (_advOpen) ...[
+                    Divider(
+                      height: 1,
+                      color: dark
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : Colors.black.withValues(alpha: 0.06),
+                    ),
+                    const SizedBox(height: 2),
+                    _choice<String>(
+                      context,
+                      '握手伪装',
+                      const ['', 'quic'],
+                      const ['关闭', 'Chrome（QUIC 握手）'],
+                      _look,
+                      (v) => setState(() => _look = v),
+                    ),
+                    if (_look.isEmpty)
+                      _choice<String>(
+                        context,
+                        '伪装协议',
+                        const ['quic', 'tls', 'none'],
+                        const ['QUIC（推荐）', 'TLS', '关闭'],
+                        _obfs,
+                        (v) => setState(() => _obfs = v),
+                      ),
+                    _choice<String>(
+                      context,
+                      '传输策略',
+                      const ['auto', 'udp', 'tcp'],
+                      const ['自动（UDP 优先）', 'UDP', 'TCP'],
+                      _transport,
+                      (v) => setState(() => _transport = v),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '多路径并发：$_paths 路',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          _step(Icons.remove, () {
+                            if (_paths > 1) setState(() => _paths--);
+                          }),
+                          const SizedBox(width: 8),
+                          _step(Icons.add, () {
+                            if (_paths < 8) setState(() => _paths++);
+                          }),
+                        ],
+                      ),
+                    ),
+                    TextField(
+                      controller: _hop,
+                      autocorrect: false,
+                      keyboardType: TextInputType.text,
+                      decoration: _deco(
+                        context,
+                        '端口跳跃',
+                        '如 15000-15999（留空不启用）',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _sni,
+                      autocorrect: false,
+                      textInputAction: TextInputAction.next,
+                      decoration: _deco(
+                        context,
+                        'TLS 域名 (SNI)',
+                        '可选，默认 www.cloudflare.com',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _tun,
+                      autocorrect: false,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _save(),
+                      decoration: _deco(context, '内网地址', '留空自动分配（10.9.0.2/24）'),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      'Rust 核心当前生效：TLS 域名、端口跳跃（每次连接在范围内选端口）、内网地址；'
+                      '握手伪装 / 伪装协议 / 传输策略 / 多路径并发随节点保存，待核心支持后生效。',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.5,
+                        color: muted,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 14),
                   Row(
                     children: [
                       if (editing)
@@ -229,11 +451,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
               padding: const EdgeInsets.fromLTRB(32, 4, 32, 0),
               child: Text(
                 '正在连接的节点不会被热切换：改了服务器或密码，断开后重新启动生效。',
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.5,
-                  color: YamabikoColors.muted(context),
-                ),
+                style: TextStyle(fontSize: 12, height: 1.5, color: muted),
               ),
             ),
           ],

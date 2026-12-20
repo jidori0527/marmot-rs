@@ -56,7 +56,11 @@ class _RunPageState extends State<RunPage> {
                         summary: _detailsSummary(s),
                         onTap: () => setState(() => _details = !_details),
                       ),
-                      if (_details) ...[_StatsRow(s: s), _LossCard(s: s)],
+                      if (_details) ...[
+                        _StatsRow(s: s),
+                        _LossCard(s: s),
+                        _TracksCard(s: s),
+                      ],
                     ],
                   ],
                 ),
@@ -823,6 +827,142 @@ Widget _statTile(BuildContext context, String label, String value, String sub) {
 
 /// 抗丢包成效: the residual loss after FEC, the FEC-built share, and the
 /// link-health grade strip.
+/// 多路径轨道: the trial's tracks card, one row per path. The Rust core
+/// carries a single UDP path today, so one track — 轨道 1 — is drawn from the
+/// live link counters (RTT and loss); a node configured with more paths gets a
+/// note that the core is still single-path.
+class _TracksCard extends StatelessWidget {
+  final AppState s;
+  const _TracksCard({required this.s});
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final st = s.isConnected ? s.stats : null;
+    final link = st != null && st.hasLink;
+    final paths = s.activeNode?.paths ?? 1;
+    final trailing = st != null ? '1/1 条活跃' : '未运行';
+    final rttMs = st == null ? 0 : st.rttMs.round();
+    final lossText = (st != null && link)
+        ? '${st.lossPct.toStringAsFixed(1)}%'
+        : '--';
+    final widthFactor = link
+        ? ((500 - rttMs) / 500).clamp(0.08, 1.0).toDouble()
+        : 0.2;
+    final tile = dark ? YamabikoColors.tileDark : YamabikoColors.tile;
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionHeader('多路径轨道', trailing: trailing),
+          const SizedBox(height: 10),
+          if (st == null)
+            Container(
+              height: 60,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: tile,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                '连接后展示各路径实时延迟与丢包',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: YamabikoColors.muted(context),
+                ),
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: [
+                  const Text(
+                    '轨道 1',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(width: 8),
+                  Icon(
+                    Icons.circle,
+                    size: 6,
+                    color: link
+                        ? YamabikoColors.green
+                        : YamabikoColors.muted(context),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    link ? '活跃' : '待命',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: link
+                          ? YamabikoColors.green
+                          : YamabikoColors.muted(context),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Container(
+                      height: 4,
+                      alignment: Alignment.centerLeft,
+                      decoration: BoxDecoration(
+                        color: tile,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                      child: FractionallySizedBox(
+                        widthFactor: widthFactor,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: link
+                                ? YamabikoColors.green
+                                : YamabikoColors.muted(context)
+                                      .withValues(alpha: 0.55),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    link ? '$rttMs ms' : '--',
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  SizedBox(
+                    width: 42,
+                    child: Text(
+                      lossText,
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: YamabikoColors.muted(context),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          if (paths > 1)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                '节点设为 $paths 路并发；Rust 核心当前为单路径（多路径并发尚未启用）。',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: YamabikoColors.muted(context),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _LossCard extends StatelessWidget {
   final AppState s;
   const _LossCard({required this.s});

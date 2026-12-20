@@ -186,12 +186,38 @@ fn log(msg: &str) {
     eprintln!("yamabiko-rust: {msg}");
 }
 
+/// "10.9.0.2/24" (or a bare IPv4) -> the TUN's own address; anything else
+/// leaves the default 10.9.0.2.
+fn tun_local(s: &str) -> [u8; 4] {
+    let ip = s.trim().split('/').next().unwrap_or("").trim();
+    let mut out = [10u8, 9, 0, 2];
+    let mut n = 0;
+    for part in ip.split('.') {
+        if n >= 4 {
+            return [10, 9, 0, 2];
+        }
+        match part.parse::<u8>() {
+            Ok(v) => {
+                out[n] = v;
+                n += 1;
+            }
+            Err(_) => return [10, 9, 0, 2],
+        }
+    }
+    if n == 4 {
+        out
+    } else {
+        [10, 9, 0, 2]
+    }
+}
+
 fn run_tun(
     fd: RawFd,
     server: &str,
     password: &str,
     sni: &str,
     split: &str,
+    tun_addr: &str,
     stop: Arc<AtomicBool>,
 ) {
     use std::time::Instant as StdInstant;
@@ -247,7 +273,14 @@ fn run_tun(
             .unwrap_or(0)
             | 0xa500_0000
     };
-    let mut net = NetStack::new([10, 9, 0, 2]);
+    let local = tun_local(tun_addr);
+    if local != [10, 9, 0, 2] {
+        log(&format!(
+            "tun addr: {}.{}.{}.{}",
+            local[0], local[1], local[2], local[3]
+        ));
+    }
+    let mut net = NetStack::new(local);
     let rule_mode = split != "global";
     net.set_route(RouteCfg {
         rule_mode,
@@ -497,6 +530,7 @@ mod jni_api {
         password: JString,
         sni: JString,
         split: JString,
+        tun_addr: JString,
     ) -> jlong {
         let server: String = env
             .get_string(&server)
@@ -511,9 +545,15 @@ mod jni_api {
             .get_string(&split)
             .map(|s| s.into())
             .unwrap_or_else(|_| "rule".to_string());
+        let tun_addr: String = env
+            .get_string(&tun_addr)
+            .map(|s| s.into())
+            .unwrap_or_default();
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
-        let join = std::thread::spawn(move || run_tun(fd, &server, &password, &sni, &split, st));
+        let join = std::thread::spawn(move || {
+            run_tun(fd, &server, &password, &sni, &split, &tun_addr, st)
+        });
         let h = Box::new(Session {
             stop,
             join: Some(join),

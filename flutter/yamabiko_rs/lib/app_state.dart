@@ -9,6 +9,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -16,14 +17,27 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 enum SplitMode { rule, global }
 
+final Random _rng = Random();
+
 /// A node the user can connect to: where the server is, the password, the
-/// look SNI, plus a label for the list.
+/// look SNI, plus a label for the list — and the 高级网络选项 of the trial's
+/// node form. The Rust core honours sni, hop (a random port of the range per
+/// connect) and tunAddr; look / obfs / transport / paths / fec are kept with
+/// the node so links round-trip and the form stays complete.
 class NodeConfig {
   String id;
   String name;
   String server;
   String password;
   String sni;
+  String tunAddr; // 内网地址, '' = 10.9.0.2/24
+  bool obfs; // 伪装协议 on (only when look is off)
+  String obfsPrefix; // 'none' (QUIC) | 'tls'
+  int paths; // 多路径并发 1..8
+  String transport; // udp | tcp | auto
+  String hop; // 端口跳跃, e.g. 15000-15999
+  bool fec;
+  String look; // 握手伪装: '' 关 | 'quic' | 'tls'
 
   NodeConfig({
     required this.id,
@@ -31,7 +45,37 @@ class NodeConfig {
     required this.server,
     required this.password,
     required this.sni,
+    this.tunAddr = '',
+    this.obfs = true,
+    this.obfsPrefix = 'none',
+    this.paths = 1,
+    this.transport = 'auto',
+    this.hop = '',
+    this.fec = true,
+    this.look = '',
   });
+
+  /// 端口跳跃的闭区间 (low, high)，未设或不合法时为 null。
+  (int, int)? get hopRange {
+    final m = RegExp(r'^\s*(\d{1,5})\s*-\s*(\d{1,5})\s*$').firstMatch(hop);
+    if (m == null) return null;
+    final lo = int.parse(m.group(1)!);
+    final hi = int.parse(m.group(2)!);
+    if (lo < 1 || hi > 65535 || lo >= hi) return null;
+    return (lo, hi);
+  }
+
+  /// [server] 换端口，主机部分原样保留（含 IPv6 方括号）。
+  String serverAt(int port) {
+    final i = server.lastIndexOf(':');
+    if (i <= 0) return server;
+    return '${server.substring(0, i)}:$port';
+  }
+
+  static String _normTransport(String? raw) {
+    final s = (raw ?? '').toLowerCase().trim();
+    return s == 'udp' || s == 'tcp' ? s : 'auto';
+  }
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -39,6 +83,14 @@ class NodeConfig {
     'server': server,
     'password': password,
     'sni': sni,
+    'tun': tunAddr,
+    'obfs': obfs,
+    'obfsPrefix': obfsPrefix,
+    'paths': paths,
+    'transport': transport,
+    'hop': hop,
+    'fec': fec,
+    'look': look,
   };
 
   static NodeConfig? fromJson(Object? raw) {
@@ -46,12 +98,22 @@ class NodeConfig {
     final server = (raw['server'] as String?) ?? '';
     if (server.isEmpty) return null;
     final rawSni = (raw['sni'] as String?) ?? '';
+    final rawLook = ((raw['look'] as String?) ?? '').toLowerCase();
+    final paths = (raw['paths'] as num?)?.toInt() ?? 1;
     return NodeConfig(
       id: (raw['id'] as String?) ?? '',
       name: (raw['name'] as String?) ?? '',
       server: server,
       password: (raw['password'] as String?) ?? '',
       sni: rawSni.isEmpty ? 'www.cloudflare.com' : rawSni,
+      tunAddr: ((raw['tun'] as String?) ?? '').trim(),
+      obfs: (raw['obfs'] as bool?) ?? true,
+      obfsPrefix: (raw['obfsPrefix'] as String?) == 'tls' ? 'tls' : 'none',
+      paths: paths.clamp(1, 8),
+      transport: _normTransport(raw['transport'] as String?),
+      hop: ((raw['hop'] as String?) ?? '').trim(),
+      fec: (raw['fec'] as bool?) ?? true,
+      look: (rawLook == 'quic' || rawLook == 'tls') ? rawLook : '',
     );
   }
 
@@ -63,7 +125,14 @@ class NodeConfig {
         : server;
     final port = i > 0 ? int.tryParse(server.substring(i + 1)) : null;
     final q = <String, String>{};
+    if (look.isNotEmpty) q['look'] = look;
+    if (look.isEmpty && obfs) q['obfs'] = obfsPrefix == 'tls' ? 'tls' : 'quic';
+    if (paths > 1) q['paths'] = '$paths';
+    if (transport != 'auto') q['transport'] = transport;
+    if (hop.isNotEmpty) q['hop'] = hop;
+    if (!fec) q['fec'] = 'false';
     if (sni.isNotEmpty && sni != 'www.cloudflare.com') q['sni'] = sni;
+    if (tunAddr.isNotEmpty) q['tun'] = tunAddr;
     return Uri(
       scheme: 'tsubasa',
       userInfo: Uri.encodeComponent(password),
@@ -75,8 +144,6 @@ class NodeConfig {
   }
 
   /// Parses `tsubasa://密钥@主机:端口?obfs=quic&hop=15000-15999&sni=域名#名称`.
-  /// Parameters the Rust core does not honour yet (obfs / hop / paths) are
-  /// accepted and ignored; `sni` and the name are kept.
   static NodeConfig? parseLink(String raw, {String id = ''}) {
     final s = raw.trim();
     if (s.isEmpty || !s.toLowerCase().startsWith('tsubasa://')) return null;
@@ -94,13 +161,32 @@ class NodeConfig {
       name = u.fragment.trim();
     }
     final host = u.host.contains(':') ? '[${u.host}]' : u.host;
-    final sni = (u.queryParameters['sni'] ?? '').trim();
+    final q = u.queryParameters;
+    final sni = (q['sni'] ?? '').trim();
+    final lookRaw = (q['look'] ?? '').toLowerCase();
+    final look = (lookRaw == 'quic' || lookRaw == 'tls') ? lookRaw : '';
+    final obfsRaw = (q['obfs'] ?? (look.isEmpty ? 'quic' : 'none'))
+        .toLowerCase();
+    final obfsOn =
+        look.isEmpty &&
+        !(obfsRaw == 'none' ||
+            obfsRaw == 'off' ||
+            obfsRaw == 'false' ||
+            obfsRaw == '0');
     return NodeConfig(
       id: id,
       name: name.isEmpty ? u.host : name,
       server: '$host:${u.port}',
       password: pw,
       sni: sni.isEmpty ? 'www.cloudflare.com' : sni,
+      tunAddr: (q['tun'] ?? q['tunAddr'] ?? '').trim(),
+      obfs: obfsOn,
+      obfsPrefix: obfsRaw == 'tls' ? 'tls' : 'none',
+      paths: (int.tryParse(q['paths'] ?? '') ?? 1).clamp(1, 8),
+      transport: _normTransport(q['transport']),
+      hop: (q['hop'] ?? '').trim(),
+      fec: (q['fec'] ?? 'true').toLowerCase() != 'false',
+      look: look,
     );
   }
 }
@@ -644,6 +730,14 @@ class AppState extends ChangeNotifier {
     required String server,
     required String password,
     required String sni,
+    String tunAddr = '',
+    bool obfs = true,
+    String obfsPrefix = 'none',
+    int paths = 1,
+    String transport = 'auto',
+    String hop = '',
+    bool fec = true,
+    String look = '',
   }) async {
     final sn = sni.trim();
     final n = NodeConfig(
@@ -652,6 +746,14 @@ class AppState extends ChangeNotifier {
       server: server.trim(),
       password: password.trim(),
       sni: sn.isEmpty ? 'www.cloudflare.com' : sn,
+      tunAddr: tunAddr.trim(),
+      obfs: obfs,
+      obfsPrefix: obfsPrefix == 'tls' ? 'tls' : 'none',
+      paths: paths.clamp(1, 8),
+      transport: NodeConfig._normTransport(transport),
+      hop: hop.trim(),
+      fec: fec,
+      look: (look == 'quic' || look == 'tls') ? look : '',
     );
     nodes.add(n);
     if (activeNodeId.isEmpty) activeNodeId = n.id;
@@ -676,6 +778,14 @@ class AppState extends ChangeNotifier {
     required String server,
     required String password,
     required String sni,
+    String tunAddr = '',
+    bool obfs = true,
+    String obfsPrefix = 'none',
+    int paths = 1,
+    String transport = 'auto',
+    String hop = '',
+    bool fec = true,
+    String look = '',
   }) async {
     for (final n in nodes) {
       if (n.id == id) {
@@ -684,6 +794,14 @@ class AppState extends ChangeNotifier {
         n.server = server.trim();
         n.password = password.trim();
         n.sni = sn.isEmpty ? 'www.cloudflare.com' : sn;
+        n.tunAddr = tunAddr.trim();
+        n.obfs = obfs;
+        n.obfsPrefix = obfsPrefix == 'tls' ? 'tls' : 'none';
+        n.paths = paths.clamp(1, 8);
+        n.transport = NodeConfig._normTransport(transport);
+        n.hop = hop.trim();
+        n.fec = fec;
+        n.look = (look == 'quic' || look == 'tls') ? look : '';
       }
     }
     await _persistNodes();
@@ -743,10 +861,18 @@ class AppState extends ChangeNotifier {
     _resetSpeed();
     notifyListeners();
     try {
+      // 端口跳跃: a random port of the configured range for this connect
+      // (the node's firewall forwards the whole range to its listener).
+      var server = node.server;
+      final hr = node.hopRange;
+      if (hr != null) {
+        server = node.serverAt(hr.$1 + _rng.nextInt(hr.$2 - hr.$1 + 1));
+      }
       final ok = await _ch.invokeMethod<bool>('startVpn', {
-        'server': node.server,
+        'server': server,
         'password': node.password,
         'sni': node.sni,
+        'tunAddr': node.tunAddr,
         'perAppMode': perAppMode,
         'perApp': perAppMode == 'off' ? <String>[] : perApp,
         'split': split == SplitMode.global ? 'global' : 'rule',

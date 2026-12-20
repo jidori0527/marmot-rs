@@ -16,6 +16,7 @@ class MainActivity : FlutterActivity() {
     private var pendingPerAppMode = "off"
     private var pendingPerApp: ArrayList<String> = arrayListOf()
     private var pendingSplit = "rule"
+    private var pendingTunAddr = ""
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -29,6 +30,7 @@ class MainActivity : FlutterActivity() {
                         val perAppMode = call.argument<String>("perAppMode") ?: "off"
                         val perApp = ArrayList(call.argument<List<String>>("perApp") ?: emptyList())
                         val split = call.argument<String>("split") ?: "rule"
+                        val tunAddr = call.argument<String>("tunAddr") ?: ""
                         if (server.isEmpty() || password.isEmpty()) {
                             result.error("config", "server and password are required", null)
                             return@setMethodCallHandler
@@ -42,9 +44,10 @@ class MainActivity : FlutterActivity() {
                             pendingPerAppMode = perAppMode
                             pendingPerApp = perApp
                             pendingSplit = split
+                            pendingTunAddr = tunAddr
                             startActivityForResult(prepare, REQ_VPN)
                         } else {
-                            result.success(startTunnel(server, password, sni, perAppMode, perApp, split))
+                            result.success(startTunnel(server, password, sni, perAppMode, perApp, split, tunAddr))
                         }
                     }
                     "stopVpn" -> {
@@ -122,7 +125,8 @@ class MainActivity : FlutterActivity() {
         sni: String,
         perAppMode: String = "off",
         perApp: List<String> = emptyList(),
-        split: String = "rule"
+        split: String = "rule",
+        tunAddr: String = ""
     ): Boolean {
         return try {
             startForegroundService(
@@ -133,6 +137,7 @@ class MainActivity : FlutterActivity() {
                     putExtra("perAppMode", perAppMode)
                     putStringArrayListExtra("perApp", ArrayList(perApp))
                     putExtra("split", split)
+                    putExtra("tunAddr", tunAddr)
                 }
             )
             true
@@ -148,7 +153,7 @@ class MainActivity : FlutterActivity() {
             val r = pendingResult
             pendingResult = null
             if (resultCode == Activity.RESULT_OK) {
-                r?.success(startTunnel(pendingServer, pendingPassword, pendingSni, pendingPerAppMode, pendingPerApp, pendingSplit))
+                r?.success(startTunnel(pendingServer, pendingPassword, pendingSni, pendingPerAppMode, pendingPerApp, pendingSplit, pendingTunAddr))
             } else {
                 r?.success(false)
             }

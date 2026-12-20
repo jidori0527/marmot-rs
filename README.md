@@ -34,7 +34,8 @@
   - [x] STREAM 流层（`stream/`，约 5.7k 行 Rust）：wire 帧编解码、rangeset、bytequeue、tally/arrivals、bbr 拥塞控制、GF(256) FEC、stripe 修复调度、stream 收发/流控、conn 主循环、careful resume
         —— 已端到端验证：HTTP GET 200/301；200 KB echo 往返 MATCH（51 ms）；
         经 1/9 丢包 UDP 代理仍 MATCH（repairs 53 sent / rebuilt 15）
-  - [ ] 多路径（paths / PORTS / 端口跳跃）
+  - [x] 节点高级网络选项 v0.2.3（SNI / 端口跳跃 / 内网地址真生效；look / obfs / transport / paths / fec 随节点保存）+ 多路径轨道卡（单路径实时数据）
+  - [ ] 多路径核心（paths / PORTS / 端口跳跃切换 / pathSet）
 - **M2 Android**（`crates/yamabiko-android` + `android/`）
   - [x] 数据面：`tunnel.rs`（look 握手 + IP-in-DATA + keepalive）、CLI `--tunnel`
   - [x] JNI + VpnService 薄壳（`dev.yamabiko.rust`，AGP 9.3.1 内置 Kotlin）

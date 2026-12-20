@@ -22,7 +22,7 @@
 | 链路详情折叠行（summary、展开） | ✅ | summary = `<rtt> ms · 质量 X` |
 | 链路详情 · 4 格（当前延迟 / 传输通道 / 累计下行 / 累计上行） | ✅ | 传输通道固定 `UDP+BBR`，没有 PMTU 数 |
 | 抗丢包成效（公网丢包 / FEC 补回 / 应用层残余 / 等级+分数+抖动） | ✅ | 用核心 `loss` / `rebuilt` / `sent_packets` / `lost` / `srtt` / `min_rtt` 计算；核心没有按跳的丢包，也没有 delivered 包计数（以 `sent−lost` 近似），数值与 trial 不会逐位相同 |
-| 多路径轨道卡片 | ❌ | 核心无多路径 |
+| 多路径轨道卡片 | ⚠️ | v0.2.3：链路详情内恢复「多路径轨道」卡 — 轨道 1 的实时 RTT/丢包条与 1/1 条活跃取自 stats（真实单路径数据）；节点 paths>1 时附注「核心当前单路径」；真正多路径未做 |
 
 ## 流量页
 
@@ -52,9 +52,9 @@
 | 左滑删除 / 复制 tsubasa:// 链接 / 编辑入口 | ✅ | `toLink()` 还原 `tsubasa://密钥@主机:端口?sni=#名称` |
 | 延迟探测（TCP 连接 ms 徽标） | ❌ | 节点只监听 UDP（QUIC look），TCP 探测只会超时；需要核心做协议级探测 |
 | 添加菜单：导入链接 / 订阅链接 / 手动添加 | ✅ | |
-| 导入页（tsubasa:// 解析、剪贴板粘贴、备注、host:port 预填） | ⚠️ | 解析 `密钥@主机:端口`、`sni`、`#名称`；`obfs` / `hop` / `paths` / `fec` 参数被忽略（核心没有这些开关） |
+| 导入页（tsubasa:// 解析、剪贴板粘贴、备注、host:port 预填） | ⚠️ | v0.2.3：解析 `密钥@主机:端口`、`sni`、`hop`、`paths`、`transport`、`obfs`/`obfsPrefix`、`fec`、`tun`/`tunAddr`、`look`、`#名称`；toLink 反向写出（非默认值才写） |
 | 订阅页（直接或 base64 的 tsubasa:// 列表、替换上次订阅节点、保留手添节点） | ✅ | 已用线上链接实测 |
-| 节点编辑（tunAddr / mtu / obfs / obfsPrefix / paths / transport / hop / hopInterval / fec / sni / look） | ⚠️ | 只保留 名称 / 服务器 / 密码 / look SNI 四项；核心把其余写死了 |
+| 节点编辑（tunAddr / mtu / obfs / obfsPrefix / paths / transport / hop / hopInterval / fec / sni / look） | ⚠️ | v0.2.3：恢复折叠「高级网络选项」—— 握手伪装（关闭/Chrome）/ 伪装协议（QUIC/TLS/关闭，look 关时）/ 传输策略（自动/UDP/TCP）/ 多路径并发 1..8 / 端口跳跃 / TLS 域名 (SNI) / 内网地址。核心生效：SNI、端口跳跃（每次连接在范围里随机选端口）、内网地址（VpnService addAddress + netstack 本地地址，nativeStart 新参）；look / obfs / transport / paths / fec 随节点保存。mtu / hopInterval 仍无界面 |
 
 ## 设置 / 诊断 / 设计
 
@@ -78,6 +78,15 @@
 - IPv6（仍跳过，与服务端 IPv4-only TUN 一致）
 - 节点热切换（不断线切换节点）
 - 应用内更新下载/安装
+
+## 0.2.3 新增
+
+- 仪表盘「链路详情」恢复 `_TracksCard`（多路径轨道）：轨道 1 活跃 + 延迟条 + RTT + 丢包（stats.hasLink 时）；未连接显示提示；节点 paths>1 附注核心单路径
+- 节点编辑恢复「高级网络选项」折叠面板（节点名称/服务器地址/连接密钥命名对齐 trial）：握手伪装、伪装协议、传输策略、多路径并发 step、端口跳跃、TLS 域名 (SNI)、内网地址
+- `NodeConfig` 增字段 `tunAddr/obfs/obfsPrefix/paths/transport/hop/fec/look`（JSON、tsubasa:// 链接往返）；`hopRange` / `serverAt`
+- 连接时端口跳跃：hop 有效则每次连接在 [lo,hi] 随机选端口；内网地址走 `startVpn(tunAddr)` → VpnService `addAddress(a.b.c.d/len)` → JNI `nativeStart(..., tun_addr)` → `NetStack::new(local)`（默认 10.9.0.2/24，日志 `tun addr: …`）
+- 实测新节点（tsubasa-tun 300.05、新密钥）：节点初始 10.9.0.0/24 与同机另一条 TUN 的 10.9.0.0/30 冲突导致隧道下行全丢（recv=0）；改为节点侧 `-tun-addr 10.9.2.1/24`、客户端内网地址 10.9.2.2/24 后正常：example.com 载入、百度 direct=9、sfx=48/sfrx=58、recv=90，端口跳跃经 15000-15999 生效
+- 已知未生效（仅保存）：握手伪装/伪装协议/传输策略/多路径并发/FEC 开关（核心固定 Chrome QUIC look、UDP、单路径）
 
 ## 0.2.2 新增
 
