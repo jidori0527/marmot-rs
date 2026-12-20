@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod frame;
 pub mod hybrid;
 pub mod mimic;
+pub mod stream;
 
 pub use crypto::{
     derive_psk, Error, Initiator, Packet, ReplayWindow, Responder, Session, Verdict, CAPABILITIES,
