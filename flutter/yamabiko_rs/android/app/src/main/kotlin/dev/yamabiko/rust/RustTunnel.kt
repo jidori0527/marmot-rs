@@ -7,7 +7,7 @@ object RustTunnel {
     }
 
     /** Hand the TUN fd and the server settings to the Rust loop; returns a handle. */
-    external fun nativeStart(fd: Int, server: String, password: String, sni: String, split: String): Long
+    external fun nativeStart(fd: Int, server: String, password: String, sni: String, split: String, tunAddr: String): Long
 
     /** Stop the loop and join its thread. */
     external fun nativeStop(handle: Long)
