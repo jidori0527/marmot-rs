@@ -93,10 +93,35 @@ class _NodeEditPageState extends State<NodeEditPage> {
       return;
     }
     final tun = _tun.text.trim();
-    if (tun.isNotEmpty &&
-        !RegExp(r'^\d{1,3}(\.\d{1,3}){3}(/\d{1,2})?$').hasMatch(tun)) {
+    bool okTunEntry(String e) {
+      if (e.isEmpty) return false;
+      final slash = e.indexOf('/');
+      final host = slash >= 0 ? e.substring(0, slash) : e;
+      final bitsStr = slash >= 0 ? e.substring(slash + 1) : '';
+      if (host.contains(':')) {
+        try {
+          Uri.parseIPv6Address(host);
+        } catch (_) {
+          return false;
+        }
+        final bits = bitsStr.isEmpty ? 64 : int.tryParse(bitsStr);
+        return bits != null && bits >= 0 && bits <= 128;
+      }
+      final m = RegExp(r'^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$')
+          .firstMatch(host);
+      if (m == null) return false;
+      for (var i = 1; i <= 4; i++) {
+        if (int.parse(m.group(i)!) > 255) return false;
+      }
+      final bits = bitsStr.isEmpty ? 24 : int.tryParse(bitsStr);
+      return bits != null && bits >= 0 && bits <= 32;
+    }
+
+    if (tun.isNotEmpty && !tun.split(',').every((e) => okTunEntry(e.trim()))) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('内网地址格式：a.b.c.d 或 a.b.c.d/24')),
+        const SnackBar(
+          content: Text('内网地址格式：a.b.c.d/24 或 fd09::2/64，IPv6 用逗号隔开'),
+        ),
       );
       return;
     }
@@ -410,11 +435,15 @@ class _NodeEditPageState extends State<NodeEditPage> {
                       autocorrect: false,
                       textInputAction: TextInputAction.done,
                       onSubmitted: (_) => _save(),
-                      decoration: _deco(context, '内网地址', '留空自动分配（10.9.0.2/24）'),
+                      decoration: _deco(
+                        context,
+                        '内网地址',
+                        '留空 10.9.0.2/24；IPv6 逗号隔开',
+                      ),
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Rust 核心当前生效：TLS 域名、端口跳跃（每次连接在范围内选端口）、内网地址；'
+                      'Rust 核心当前生效：TLS 域名、端口跳跃（每次连接在范围内选端口）、内网地址（IPv4，可叠加 IPv6）；'
                       '握手伪装 / 伪装协议 / 传输策略 / 多路径并发随节点保存，待核心支持后生效。',
                       style: TextStyle(
                         fontSize: 11.5,

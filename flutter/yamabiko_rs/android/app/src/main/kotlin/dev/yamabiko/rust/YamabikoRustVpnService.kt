@@ -28,6 +28,7 @@ class YamabikoRustVpnService : VpnService() {
         val perApp = intent?.getStringArrayListExtra("perApp") ?: arrayListOf()
         val split = intent?.getStringExtra("split") ?: "rule"
         val tunAddr = intent?.getStringExtra("tunAddr") ?: ""
+        val domestic = intent?.getStringExtra("domestic") ?: "cn"
         if (server.isEmpty() || password.isEmpty()) {
             Log.e(TAG, "missing server/password")
             stopSelf()
@@ -37,26 +38,33 @@ class YamabikoRustVpnService : VpnService() {
         val builder = Builder()
             .setSession("Yamabiko Rust")
             .setMtu(1380)
-        // 内网地址 (advanced network options): "a.b.c.d" or "a.b.c.d/len"; blank
-        // keeps the default 10.9.0.2/24. The core's stack uses the same host.
+        // 内网地址 (advanced network options): "a.b.c.d[/len]" (IPv4) and/or
+        // ",fd09::2/64" (IPv6), comma separated; blank keeps 10.9.0.2/24. An
+        // IPv6 address here is route.ipv6 = tunnel: the stack carries IPv6
+        // and all IPv6 traffic is routed into the TUN.
         val tunCidr = tunAddr.trim()
-        if (tunCidr.contains("/")) {
-            val parts = tunCidr.split("/", limit = 2)
-            val prefix = parts[1].trim().toIntOrNull()?.coerceIn(0, 32)
-            if (parts[0].trim().isNotEmpty() && prefix != null) {
-                builder.addAddress(parts[0].trim(), prefix)
-            } else {
-                builder.addAddress("10.9.0.2", 24)
+        var added4 = false
+        var added6 = false
+        for (part in tunCidr.split(",").map { it.trim() }.filter { it.isNotEmpty() }) {
+            val slash = part.indexOf("/")
+            val host = (if (slash >= 0) part.substring(0, slash) else part).trim()
+            if (host.isEmpty()) continue
+            val v6 = host.contains(":")
+            val bits = (if (slash >= 0) part.substring(slash + 1).trim().toIntOrNull() else null)
+                ?.coerceIn(0, if (v6) 128 else 32) ?: (if (v6) 64 else 24)
+            try {
+                builder.addAddress(host, bits)
+                if (v6) added6 = true else added4 = true
+            } catch (e: Exception) {
+                Log.e(TAG, "addAddress($part): $e")
             }
-        } else if (tunCidr.isNotEmpty()) {
-            builder.addAddress(tunCidr, 24)
-        } else {
-            builder.addAddress("10.9.0.2", 24)
         }
+        if (!added4) builder.addAddress("10.9.0.2", 24)
         builder
             .addRoute("0.0.0.0", 0)
             .addDnsServer("1.1.1.1")
             .setBlocking(true)
+        if (added6) builder.addRoute("::", 0)
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
         // Per-app routing (分应用代理): the system VPN filters by package name.
         //   allow → only the ticked apps enter the tunnel (our own app is not
@@ -100,7 +108,7 @@ class YamabikoRustVpnService : VpnService() {
             return START_NOT_STICKY
         }
         tun = pfd
-        handle = RustTunnel.nativeStart(pfd.fd, server, password, sni, split, tunCidr)
+        handle = RustTunnel.nativeStart(pfd.fd, server, password, sni, split, tunAddr.trim(), domestic)
         isUp = handle != 0L
         Log.i(TAG, "tunnel started handle=$handle fd=${pfd.fd}")
         return START_STICKY

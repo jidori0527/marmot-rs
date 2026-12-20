@@ -3,8 +3,10 @@
 //! its own connection to the destination. Mirrors what yamabiko's Go client
 //! does with its netstack engine (`streamRouter`).
 //!
-//! Everything that is not IPv4 TCP (UDP, ICMP, IPv6) stays with the caller,
-//! which carries it in the tunnel as a plain packet.
+//! Everything that is not TCP (UDP, ICMP) stays with the caller, which
+//! carries it in the tunnel as a plain packet. IPv6 TCP is carried too when
+//! the stack was given an IPv6 address (route.ipv6 = tunnel, as yamabiko
+//! 300.04); IPv6 without one is refused by the caller.
 
 use std::collections::VecDeque;
 use std::time::Instant as StdInstant;
@@ -13,7 +15,9 @@ use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{self, State as TcpState};
 use smoltcp::time::Instant as SmolInstant;
-use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint, Ipv4Address};
+use smoltcp::wire::{
+    HardwareAddress, IpAddress, IpCidr, IpListenEndpoint, Ipv4Address, Ipv6Address,
+};
 
 use crate::direct::{self, Direct};
 use crate::stream::Conn;
@@ -84,21 +88,23 @@ impl Device for TunDev {
     }
 }
 
-/// How the stack routes TCP flows. 规则模式 = China IPv4 destinations
-/// (chnroute) leave by the phone's own network (a direct socket from this
-/// process, which sits outside the VPN), all others ride the tunnel's
-/// streams. 全局模式 = everything by stream.
+/// How the stack routes TCP flows. 规则模式 = destinations in the registered
+/// networks of the home country (`route.domestic`, e.g. "cn") leave by the
+/// phone's own network (a direct socket from this process, which sits outside
+/// the VPN), all others ride the tunnel's streams. 全局模式 = everything by
+/// stream. IPv6 rides the tunnel only (what goes direct goes by IPv4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RouteCfg {
     pub rule_mode: bool,
-    pub china_direct: bool,
+    /// Lowercase two-letter country code, or None for no country.
+    pub domestic: Option<[u8; 2]>,
 }
 
 impl Default for RouteCfg {
     fn default() -> Self {
         RouteCfg {
             rule_mode: false,
-            china_direct: true,
+            domestic: None,
         }
     }
 }
@@ -113,7 +119,7 @@ struct Flow {
     rx_closed: bool,
     target: String,
     lport: u16,
-    remote: Ipv4Address,
+    remote: IpAddress,
     rport: u16,
     /// Bytes taken from the socket, waiting for room in the stream.
     to_conn: Vec<u8>,
@@ -130,13 +136,16 @@ pub struct NetStack {
     t0: StdInstant,
     flows: Vec<Flow>,
     route: RouteCfg,
+    /// Whether the stack was given an IPv6 address (route.ipv6 = tunnel).
+    v6: bool,
+    sixes: u64,
     directs: u64,
     direct_tx: u64,
     direct_rx: u64,
 }
 
 impl NetStack {
-    pub fn new(local: [u8; 4]) -> NetStack {
+    pub fn new(local: [u8; 4], local6: Option<[u8; 16]>) -> NetStack {
         let mut dev = TunDev {
             rx: VecDeque::new(),
             tx: Vec::new(),
@@ -145,12 +154,19 @@ impl NetStack {
         config.random_seed = 0x9e37_79b9_7f4a_7c15;
         let mut iface = Interface::new(config, &mut dev, SmolInstant::from_millis(0));
         let ip = Ipv4Address::new(local[0], local[1], local[2], local[3]);
+        let ip6 = local6.map(Ipv6Address::from);
         iface.update_ip_addrs(|addrs| {
             let _ = addrs.push(IpCidr::new(IpAddress::Ipv4(ip), 24));
+            if let Some(a6) = ip6 {
+                let _ = addrs.push(IpCidr::new(IpAddress::Ipv6(a6), 64));
+            }
         });
         // AnyIP: a route whose gateway is our own address makes the stack
         // answer for whatever destination the app dialled.
         let _ = iface.routes_mut().add_default_ipv4_route(ip);
+        if let Some(a6) = ip6 {
+            let _ = iface.routes_mut().add_default_ipv6_route(a6);
+        }
         iface.set_any_ip(true);
         NetStack {
             iface,
@@ -159,6 +175,8 @@ impl NetStack {
             t0: StdInstant::now(),
             flows: Vec::new(),
             route: RouteCfg::default(),
+            v6: local6.is_some(),
+            sixes: 0,
             directs: 0,
             direct_tx: 0,
             direct_rx: 0,
@@ -180,22 +198,53 @@ impl NetStack {
     pub fn direct_rx(&self) -> u64 {
         self.direct_rx
     }
+    /// IPv6 TCP flows opened since the stack was made.
+    pub fn six_flows(&self) -> u64 {
+        self.sixes
+    }
 
-    /// Feed one packet read from the TUN. Only IPv4 TCP is taken; the caller
-    /// keeps everything else.
-    pub fn input(&mut self, pkt: &[u8]) {
-        if pkt.len() < 40 || pkt[0] >> 4 != 4 || pkt[9] != 6 {
-            return;
+    /// Feed one packet read from the TUN. IPv4 TCP is taken; IPv6 TCP too
+    /// when the stack carries IPv6 (a plain TCP header only — extension
+    /// headers stay with the caller, as yamabiko leaves them to the tunnel).
+    /// Returns true when the packet went to the stack; the caller carries
+    /// everything else in the tunnel as a plain packet.
+    pub fn input(&mut self, pkt: &[u8]) -> bool {
+        if pkt.len() < 40 {
+            return false;
         }
+        match pkt[0] >> 4 {
+            4 if pkt[9] == 6 => self.input4(pkt),
+            6 if self.v6 && pkt.len() >= 60 && pkt[6] == 6 => self.input6(pkt),
+            _ => false,
+        }
+    }
+
+    fn input4(&mut self, pkt: &[u8]) -> bool {
         let ihl = ((pkt[0] & 0x0f) as usize) * 4;
         if ihl < 20 || pkt.len() < ihl + 20 {
-            return;
+            return false;
         }
-        let tcp = &pkt[ihl..];
+        let remote = IpAddress::Ipv4(Ipv4Address::new(pkt[16], pkt[17], pkt[18], pkt[19]));
+        self.take_tcp(pkt, ihl, remote);
+        true
+    }
+
+    fn input6(&mut self, pkt: &[u8]) -> bool {
+        let mut o = [0u8; 16];
+        o.copy_from_slice(&pkt[24..40]);
+        let remote = IpAddress::Ipv6(Ipv6Address::from(o));
+        self.take_tcp(pkt, 40, remote);
+        true
+    }
+
+    /// Take one TCP packet for `remote`: a SYN without a flow opens one (the
+    /// socket is the destination end, listening on what the app dialled),
+    /// then the packet goes to smoltcp.
+    fn take_tcp(&mut self, pkt: &[u8], off: usize, remote: IpAddress) {
+        let tcp = &pkt[off..];
         let lport = u16::from_be_bytes([tcp[0], tcp[1]]);
         let rport = u16::from_be_bytes([tcp[2], tcp[3]]);
         let flags = tcp[13];
-        let remote = Ipv4Address::new(pkt[16], pkt[17], pkt[18], pkt[19]);
         let known = self
             .flows
             .iter()
@@ -211,18 +260,25 @@ impl NetStack {
             // the app dialled (the remote address and port), not the app's.
             if sock
                 .listen(IpListenEndpoint {
-                    addr: Some(IpAddress::Ipv4(remote)),
+                    addr: Some(remote),
                     port: rport,
                 })
                 .is_ok()
             {
                 let handle = self.sockets.add(sock);
+                let target = match remote {
+                    IpAddress::Ipv4(a) => format!("{a}:{rport}"),
+                    IpAddress::Ipv6(a) => format!("[{a}]:{rport}"),
+                };
+                if matches!(remote, IpAddress::Ipv6(_)) {
+                    self.sixes += 1;
+                }
                 self.flows.push(Flow {
                     handle,
                     stream: 0,
                     direct: None,
                     rx_closed: false,
-                    target: format!("{remote}:{rport}"),
+                    target,
                     lport,
                     remote,
                     rport,
@@ -258,10 +314,15 @@ impl NetStack {
             let st = sock.state();
             if f.stream == 0 && f.direct.is_none() && st != TcpState::Listen && st != TcpState::Closed
             {
-                if route.rule_mode
-                    && route.china_direct
-                    && crate::chnroute::contains(f.remote.octets())
-                {
+                let direct_hit = route.rule_mode
+                    && match (f.remote, route.domestic) {
+                        (IpAddress::Ipv4(a), Some(cc)) => crate::countries::contains(
+                            std::str::from_utf8(&cc).unwrap_or(""),
+                            a.octets(),
+                        ),
+                        _ => false,
+                    };
+                if direct_hit {
                     f.direct = Some(direct::dial(&f.target));
                     directs += 1;
                 } else {
@@ -431,9 +492,42 @@ mod tests {
         ip
     }
 
+    fn build_syn6(sport: u16, dst: [u8; 16], dport: u16, seq: u32) -> Vec<u8> {
+        let src: [u8; 16] = {
+            let mut a = [0u8; 16];
+            a[0] = 0xfd;
+            a[1] = 0x09;
+            a[15] = 0x02;
+            a
+        };
+        let mut tcp = vec![0u8; 20];
+        tcp[0..2].copy_from_slice(&sport.to_be_bytes());
+        tcp[2..4].copy_from_slice(&dport.to_be_bytes());
+        tcp[4..8].copy_from_slice(&seq.to_be_bytes());
+        tcp[12] = 5 << 4;
+        tcp[13] = 0x02; // SYN
+        tcp[14..16].copy_from_slice(&65535u16.to_be_bytes());
+        let mut pseudo = Vec::new();
+        pseudo.extend_from_slice(&src);
+        pseudo.extend_from_slice(&dst);
+        pseudo.extend_from_slice(&20u32.to_be_bytes());
+        pseudo.extend_from_slice(&[0, 0, 0, 6]);
+        let c = checksum16(&[&pseudo, &tcp]);
+        tcp[16..18].copy_from_slice(&c.to_be_bytes());
+        let mut ip = vec![0u8; 40];
+        ip[0] = 0x60;
+        ip[4..6].copy_from_slice(&20u16.to_be_bytes());
+        ip[6] = 6;
+        ip[7] = 64;
+        ip[8..24].copy_from_slice(&src);
+        ip[24..40].copy_from_slice(&dst);
+        ip.extend_from_slice(&tcp);
+        ip
+    }
+
     #[test]
     fn syn_gets_synack_from_the_destination() {
-        let mut net = NetStack::new([10, 9, 0, 2]);
+        let mut net = NetStack::new([10, 9, 0, 2], None);
         let mut conn = Conn::new(crate::stream::Config {
             client: true,
             ..Default::default()
@@ -451,5 +545,54 @@ mod tests {
         assert_eq!(u16::from_be_bytes([tcp[0], tcp[1]]), 80);
         assert_eq!(u16::from_be_bytes([tcp[2], tcp[3]]), 40000);
         assert_eq!(tcp[13] & 0x12, 0x12, "SYN|ACK");
+    }
+
+    #[test]
+    fn ipv6_syn_gets_synack_when_carried() {
+        let mut net = NetStack::new(
+            [10, 9, 0, 2],
+            Some([0xfd, 0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02]),
+        );
+        let mut conn = Conn::new(crate::stream::Config {
+            client: true,
+            ..Default::default()
+        });
+        let dst = [
+            0x26, 0x06, 0x47, 0x00, 0x47, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11,
+        ];
+        assert!(net.input(&build_syn6(40001, dst, 443, 0x2000)));
+        let out = net.poll(std::time::Instant::now(), &mut conn);
+        assert_eq!(net.flows(), 1);
+        assert_eq!(net.six_flows(), 1);
+        assert_eq!(out.len(), 1, "one SYN-ACK");
+        let ack = &out[0];
+        assert_eq!(ack[0] >> 4, 6);
+        assert_eq!(ack[6], 6);
+        assert_eq!(&ack[8..24], &dst, "from the destination");
+        let mut mine = [0u8; 16];
+        mine[0] = 0xfd;
+        mine[1] = 0x09;
+        mine[15] = 0x02;
+        assert_eq!(&ack[24..40], &mine, "to our own IPv6 address");
+        let tcp = &ack[40..];
+        assert_eq!(u16::from_be_bytes([tcp[0], tcp[1]]), 443);
+        assert_eq!(u16::from_be_bytes([tcp[2], tcp[3]]), 40001);
+        assert_eq!(tcp[13] & 0x12, 0x12, "SYN|ACK");
+    }
+
+    #[test]
+    fn ipv6_is_refused_without_an_address() {
+        let mut net = NetStack::new([10, 9, 0, 2], None);
+        let mut conn = Conn::new(crate::stream::Config {
+            client: true,
+            ..Default::default()
+        });
+        let dst = [
+            0x26, 0x06, 0x47, 0x00, 0x47, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11,
+        ];
+        assert!(!net.input(&build_syn6(40001, dst, 443, 0x2000)));
+        let out = net.poll(std::time::Instant::now(), &mut conn);
+        assert_eq!(net.flows(), 0);
+        assert_eq!(out.len(), 0);
     }
 }

@@ -424,7 +424,9 @@ class _OutboundCard extends StatelessWidget {
               Text(
                 s.split == SplitMode.global
                     ? '所有公网流量均经隧道传输'
-                    : '国内 IP 直连，其余流量经隧道',
+                    : (s.domestic == 'none'
+                          ? '未设家乡国家：全部流量经隧道'
+                          : '${countryNameZh(s.domestic)}登记网段直连，其余流量经隧道'),
                 style: TextStyle(
                   fontSize: 12,
                   color: YamabikoColors.muted(context),

@@ -17,6 +17,7 @@ class MainActivity : FlutterActivity() {
     private var pendingPerApp: ArrayList<String> = arrayListOf()
     private var pendingSplit = "rule"
     private var pendingTunAddr = ""
+    private var pendingDomestic = "cn"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -31,6 +32,7 @@ class MainActivity : FlutterActivity() {
                         val perApp = ArrayList(call.argument<List<String>>("perApp") ?: emptyList())
                         val split = call.argument<String>("split") ?: "rule"
                         val tunAddr = call.argument<String>("tunAddr") ?: ""
+                        val domestic = call.argument<String>("domestic") ?: "cn"
                         if (server.isEmpty() || password.isEmpty()) {
                             result.error("config", "server and password are required", null)
                             return@setMethodCallHandler
@@ -45,9 +47,12 @@ class MainActivity : FlutterActivity() {
                             pendingPerApp = perApp
                             pendingSplit = split
                             pendingTunAddr = tunAddr
+                            pendingDomestic = domestic
                             startActivityForResult(prepare, REQ_VPN)
                         } else {
-                            result.success(startTunnel(server, password, sni, perAppMode, perApp, split, tunAddr))
+                            result.success(
+                                startTunnel(server, password, sni, perAppMode, perApp, split, tunAddr, domestic)
+                            )
                         }
                     }
                     "stopVpn" -> {
@@ -61,6 +66,10 @@ class MainActivity : FlutterActivity() {
                     "stats" -> result.success(RustTunnel.nativeStats())
                     "logs" -> result.success(RustTunnel.nativeLogs() ?: "")
                     "chnrouteInfo" -> result.success(RustTunnel.nativeChnrouteInfo() ?: "")
+                    "countries" -> result.success(RustTunnel.nativeCountries() ?: "[]")
+                    "domesticInfo" -> result.success(
+                        RustTunnel.nativeDomesticInfo(call.argument<String>("cc") ?: "cn") ?: ""
+                    )
                     "fetch" -> {
                         val addr = call.argument<String>("addr") ?: ""
                         val request = call.argument<String>("request") ?: ""
@@ -126,7 +135,8 @@ class MainActivity : FlutterActivity() {
         perAppMode: String = "off",
         perApp: List<String> = emptyList(),
         split: String = "rule",
-        tunAddr: String = ""
+        tunAddr: String = "",
+        domestic: String = "cn"
     ): Boolean {
         return try {
             startForegroundService(
@@ -138,6 +148,7 @@ class MainActivity : FlutterActivity() {
                     putStringArrayListExtra("perApp", ArrayList(perApp))
                     putExtra("split", split)
                     putExtra("tunAddr", tunAddr)
+                    putExtra("domestic", domestic)
                 }
             )
             true
@@ -153,7 +164,12 @@ class MainActivity : FlutterActivity() {
             val r = pendingResult
             pendingResult = null
             if (resultCode == Activity.RESULT_OK) {
-                r?.success(startTunnel(pendingServer, pendingPassword, pendingSni, pendingPerAppMode, pendingPerApp, pendingSplit, pendingTunAddr))
+                r?.success(
+                    startTunnel(
+                        pendingServer, pendingPassword, pendingSni, pendingPerAppMode, pendingPerApp,
+                        pendingSplit, pendingTunAddr, pendingDomestic
+                    )
+                )
             } else {
                 r?.success(false)
             }

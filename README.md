@@ -35,6 +35,8 @@
         —— 已端到端验证：HTTP GET 200/301；200 KB echo 往返 MATCH（51 ms）；
         经 1/9 丢包 UDP 代理仍 MATCH（repairs 53 sent / rebuilt 15）
   - [x] 节点高级网络选项 v0.2.3（SNI / 端口跳跃 / 内网地址真生效；look / obfs / transport / paths / fec 随节点保存）+ 多路径轨道卡（单路径实时数据）
+  - [x] 同步上游 300.04/300.05 v0.2.4：`countries.rs` 国家登记表（239 国 / 180,509 条）+ `route.domestic`（分流页「家乡国家」239 国选择 + 搜索）；IPv6 经隧道（`route.ipv6=tunnel`，smoltcp `proto-ipv6`，内网地址逗号叠 `fd09::2/64`，v6 TCP 走流层、其余裸 DATA）
+  - [ ] 上游其余：域名规则 desk（DNS/SNI 嗅探）、DoH、探测（names.probe）、按地址拉取的规则包 / IP-CIDR 路由、-client-to-client
   - [ ] 多路径核心（paths / PORTS / 端口跳跃切换 / pathSet）
 - **M2 Android**（`crates/yamabiko-android` + `android/`）
   - [x] 数据面：`tunnel.rs`（look 握手 + IP-in-DATA + keepalive）、CLI `--tunnel`
@@ -62,8 +64,8 @@
         订阅链接更新/重复更新不重复；导入 tsubasa:// 链接、左滑删除；诊断日志页有内容；
         节点测速 3/3 成功（16.9 / 19.2 / 83.5 Mbps，TTFB 252 / 255 / 443 ms）
   - [x] Rust 核心 fetch（经流层一次性 HTTP/1.1 GET）+ 仪表盘节点测速卡片（10 MiB，TTFB 与 Mbps）
-  - [x] 分流 v0.1：规则 / 全局模式、chnroute 国内网段直连（Rust netstack 按流直拨）、出站模式卡片、分流页
-  - [ ] 分流的其余部分（域名规则 / 探测 / 通道 / 规则包 / 最近判定 / 连接列表）、多路径轨道、
+  - [x] 分流 v0.2：规则 / 全局模式、家乡国家登记网段直连（Rust netstack 按流直拨 / 本机 TcpStream）、IPv6 拦截或经隧道、分流页 + 国家选择页
+  - [ ] 分流的其余部分（域名规则 / 探测 / 通道 / 规则包 / 最近判定 / 连接列表）、多路径核心、
         流量账本（今日/7天/30天、域名排行、应用排行、时段分布、按天）、IP 归属查询、应用内更新下载
         —— 逐项状态与原因见 [`docs/PARITY.md`](docs/PARITY.md)
 
