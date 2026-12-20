@@ -1,0 +1,12 @@
+//! A Rust implementation of the tsubasa wire protocol (PROTOCOL.md v1,
+//! tsubasa 1.0.0-rc.3).  M1: session layer (handshake, data packets, replay
+//! window) and the inner frame codec.
+
+pub mod crypto;
+pub mod frame;
+
+pub use crypto::{
+    derive_psk, Error, Initiator, Packet, ReplayWindow, Responder, Session, Verdict, CAPABILITIES,
+    CAP_CARRY, CAP_DATAGRAM, CAP_PQ, CAP_STREAM,
+};
+pub use frame::Frame;

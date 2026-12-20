@@ -1,0 +1,258 @@
+//! M1 probe for the Rust tsubasa implementation.
+//!
+//!   tsubasa-cli --server 127.0.0.1:25300 --password pw --target 10.9.1.1
+//!
+//! Performs a Handshake-Init against a tsubasa server, derives the session,
+//! sends an ICMP echo request inside a DATA frame, and prints whatever comes
+//! back (frames, then the echo reply with its round-trip time).
+
+use std::collections::HashMap;
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::time::{Duration, Instant};
+use tsubasa_core::crypto::{self, Initiator, Session, CAP_DATAGRAM, CAP_STREAM};
+use tsubasa_core::frame::{self, Frame};
+
+struct Args {
+    server: String,
+    password: String,
+    target: Ipv4Addr,
+    source: Ipv4Addr,
+    count: u32,
+    caps: u64,
+}
+
+fn parse_args() -> Args {
+    let mut a = Args {
+        server: "127.0.0.1:25300".into(),
+        password: std::env::var("TSUBASA_PASSWORD").unwrap_or_default(),
+        target: Ipv4Addr::new(10, 9, 1, 1),
+        source: Ipv4Addr::new(10, 9, 1, 2),
+        count: 4,
+        caps: CAP_STREAM | CAP_DATAGRAM,
+    };
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < argv.len() {
+        let k = argv[i].as_str();
+        let v = argv.get(i + 1).cloned().unwrap_or_default();
+        match k {
+            "--server" => a.server = v,
+            "--password" => a.password = v,
+            "--target" => a.target = v.parse().expect("target ip"),
+            "--source" => a.source = v.parse().expect("source ip"),
+            "--count" => a.count = v.parse().expect("count"),
+            "--caps" => {
+                a.caps = 0;
+                for p in v.split(',') {
+                    match p {
+                        "stream" => a.caps |= CAP_STREAM,
+                        "datagram" => a.caps |= CAP_DATAGRAM,
+                        "pq" => a.caps |= crypto::CAP_PQ,
+                        _ => {}
+                    }
+                }
+            }
+            "-h" | "--help" => {
+                println!(
+                    "usage: tsubasa-cli --server HOST:PORT --password PW [--target IP] [--source IP] [--count N] [--caps stream,datagram]"
+                );
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+        i += 2;
+    }
+    a
+}
+
+fn main() {
+    let args = parse_args();
+    if args.password.is_empty() {
+        eprintln!("password is empty (use --password or TSUBASA_PASSWORD)");
+        std::process::exit(2);
+    }
+    let server: SocketAddr = args.server.parse().expect("server address");
+    let sock = UdpSocket::bind("0.0.0.0:0").expect("bind");
+    sock.connect(server).expect("connect");
+
+    let psk = crypto::derive_psk(args.password.as_bytes());
+    let mut session = handshake(&sock, psk, args.caps);
+
+    // ICMP echo request to the server's TUN address, inside a DATA frame.
+    let mut sent_at: HashMap<u16, Instant> = HashMap::new();
+    let mut replies = 0u32;
+    let mut seq_no: u16 = 0;
+    let ident: u16 = (std::process::id() & 0xffff) as u16;
+
+    let mut next_send = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let mut buf = [0u8; 4096];
+    sock.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+
+    loop {
+        let now = Instant::now();
+        if now >= deadline || (replies >= args.count && now >= next_send) {
+            break;
+        }
+        if now >= next_send && seq_no < args.count as u16 {
+            let pkt = build_echo(args.source, args.target, ident, seq_no, b"tsubasa-rs");
+            let f = frame::build_data(&pkt, seq_no as u32, 0).expect("build data");
+            let wire = session.seal(&f).expect("seal");
+            sock.send(&wire).expect("send");
+            sent_at.insert(seq_no, Instant::now());
+            seq_no += 1;
+            next_send = Instant::now() + Duration::from_millis(500);
+        }
+        match sock.recv(&mut buf) {
+            Ok(n) => {
+                match session.open(&buf[..n]) {
+                    Ok((pt, _pk)) => match Frame::parse(&pt) {
+                        Ok(Frame::Data { seq, data }) => {
+                            if let Some((_rtt, echo_seq)) = check_echo_reply(&data, ident) {
+                                if let Some(t) = sent_at.get(&echo_seq) {
+                                    println!(
+                                        "echo reply seq={echo_seq} rtt={:.1}ms (data frame seq={seq}, {} bytes)",
+                                        t.elapsed().as_secs_f64() * 1000.0,
+                                        data.len()
+                                    );
+                                    replies += 1;
+                                }
+                            } else {
+                                println!("data frame seq={seq} payload={}B (not our echo)", data.len());
+                            }
+                        }
+                        Ok(Frame::Ack {
+                            path,
+                            counter,
+                            packets,
+                            bytes,
+                            ..
+                        }) => {
+                            println!(
+                                "ack path={path} counter={counter} packets={packets} bytes={bytes}"
+                            );
+                        }
+                        Ok(Frame::Keepalive { .. }) => println!("keepalive"),
+                        Ok(f) => println!("frame {:?}", std::mem::discriminant(&f)),
+                        Err(e) => println!("frame parse error: {e}"),
+                    },
+                    Err(e) => println!("open failed: {e} ({} bytes)", n),
+                }
+            }
+            Err(_) => {} // timeout tick
+        }
+    }
+    println!(
+        "done: {replies}/{} replies, session {:08x}, caps {:x}",
+        args.count,
+        session.id(),
+        session.caps()
+    );
+}
+
+fn handshake(sock: &UdpSocket, psk: [u8; 32], caps: u64) -> Session {
+    let mut wait = Duration::from_millis(250);
+    let start = Instant::now();
+    let mut buf = [0u8; 4096];
+    for attempt in 0..8 {
+        let mut init = Initiator::new(psk);
+        init.announce(caps);
+        let hello = init.hello();
+        sock.send(&hello).expect("send hello");
+        let t0 = Instant::now();
+        sock.set_read_timeout(Some(wait)).unwrap();
+        loop {
+            match sock.recv(&mut buf) {
+                Ok(n) => match init.finish(&buf[..n]) {
+                    Ok(s) => {
+                        println!(
+                            "handshake ok after {}ms (attempt {}, resp {}B): session {:08x} version {} caps {:x}",
+                            t0.elapsed().as_millis(),
+                            attempt,
+                            n,
+                            s.id(),
+                            s.version(),
+                            s.caps()
+                        );
+                        return s;
+                    }
+                    Err(_) => continue, // not ours; keep waiting for the rest of the window
+                },
+                Err(_) => break, // timed out: send a new hello (new ephemeral key)
+            }
+        }
+        wait = (wait * 2).min(Duration::from_secs(2));
+        if start.elapsed() > Duration::from_secs(15) {
+            eprintln!("handshake: no response after 15s");
+            std::process::exit(1);
+        }
+    }
+    eprintln!("handshake failed");
+    std::process::exit(1);
+}
+
+fn checksum(data: &[u8]) -> u16 {
+    let mut sum: u32 = 0;
+    let mut i = 0;
+    while i + 1 < data.len() {
+        sum += u16::from_be_bytes([data[i], data[i + 1]]) as u32;
+        i += 2;
+    }
+    if i < data.len() {
+        sum += (data[i] as u32) << 8;
+    }
+    while sum >> 16 != 0 {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+fn build_echo(src: Ipv4Addr, dst: Ipv4Addr, ident: u16, seq: u16, payload: &[u8]) -> Vec<u8> {
+    let mut icmp = Vec::with_capacity(8 + payload.len());
+    icmp.extend_from_slice(&[8, 0, 0, 0]);
+    icmp.extend_from_slice(&ident.to_be_bytes());
+    icmp.extend_from_slice(&seq.to_be_bytes());
+    icmp.extend_from_slice(payload);
+    let ck = checksum(&icmp);
+    icmp[2..4].copy_from_slice(&ck.to_be_bytes());
+
+    let total = 20 + icmp.len();
+    let mut ip = vec![0u8; 20];
+    ip[0] = 0x45;
+    ip[2..4].copy_from_slice(&(total as u16).to_be_bytes());
+    ip[4..6].copy_from_slice(&ident.to_be_bytes());
+    ip[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
+    ip[8] = 64;
+    ip[9] = 1; // ICMP
+    ip[12..16].copy_from_slice(&src.octets());
+    ip[16..20].copy_from_slice(&dst.octets());
+    let ipck = checksum(&ip);
+    ip[10..12].copy_from_slice(&ipck.to_be_bytes());
+
+    let mut pkt = ip;
+    pkt.extend_from_slice(&icmp);
+    pkt
+}
+
+/// If `data` is an IPv4 ICMP echo reply to our probe, return (rtt unknown here,
+/// icmp sequence).
+fn check_echo_reply(data: &[u8], ident: u16) -> Option<(u16, u16)> {
+    if data.len() < 28 {
+        return None;
+    }
+    let ihl = (data[0] & 0x0f) as usize * 4;
+    if data[0] >> 4 != 4 || ihl < 20 || data[9] != 1 {
+        return None;
+    }
+    let icmp = &data[ihl..];
+    if icmp.len() < 8 || icmp[0] != 0 {
+        return None; // 0 = echo reply
+    }
+    let id = u16::from_be_bytes([icmp[4], icmp[5]]);
+    let seq = u16::from_be_bytes([icmp[6], icmp[7]]);
+    if id != ident {
+        return None;
+    }
+    Some((0, seq))
+}

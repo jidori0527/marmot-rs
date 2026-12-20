@@ -1,0 +1,433 @@
+//! Inner (encrypted) wire format of tsubasa: one frame per data packet.
+//! Port of `internal/frame/frame.go` (tsubasa 1.0.0-rc.3), layouts in
+//! PROTOCOL.md section 5.  A frame is a type byte, its fields, then zero
+//! padding to whatever length the sender wants.
+
+use crate::crypto::Error as CryptoError;
+
+pub const DATA_HDR: usize = 7;
+pub const FRAG_HDR: usize = 13;
+const ACK_LEN: usize = 38;
+const STATUS_LEN: usize = 14;
+const FEC_CFG_LEN: usize = 5;
+const FEC_CFG_FLAGS_LEN: usize = 6;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Frame {
+    Data {
+        seq: u32,
+        data: Vec<u8>,
+    },
+    Frag {
+        msg_id: u16,
+        seq: u32,
+        off: u16,
+        total: u16,
+        data: Vec<u8>,
+    },
+    Keepalive {
+        kind: Option<u8>,
+        data: Vec<u8>,
+    },
+    ProbeReq {
+        round: u32,
+        specs: Vec<(u16, u8)>,
+    },
+    Probe {
+        round: u32,
+        size: u16,
+    },
+    ShapeCfg {
+        low: u16,
+        high: u16,
+        largest: u16,
+    },
+    FecData {
+        generation: u32,
+        index: u16,
+        inner: Vec<u8>,
+    },
+    FecRepair {
+        generation: u32,
+        k: u16,
+        e: u16,
+        seed: u32,
+        coded: Vec<u8>,
+    },
+    FecCfg {
+        repairs: u16,
+        loss: u16,
+        flags: u8,
+    },
+    Ack {
+        path: u8,
+        counter: u64,
+        packets: u64,
+        bytes: u64,
+        received_at: u64,
+        held: u32,
+    },
+    Status {
+        hop: u8,
+        rtt_ms: u16,
+        loss: u16,
+        rate_kbps: u32,
+        low: u16,
+        high: u16,
+    },
+    Nack {
+        items: Vec<(u32, u16, u8)>,
+    },
+    Kem {
+        kind: u8,
+        n: u8,
+        index: u8,
+        seed: u32,
+        data: Vec<u8>,
+    },
+    Stream {
+        token: u32,
+        data: Vec<u8>,
+    },
+    Ports {
+        ask: bool,
+        carry: u8,
+        ports: Vec<u16>,
+    },
+    Unknown(u8),
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum FrameError {
+    #[error("short frame")]
+    Short,
+    #[error("frame bounds")]
+    Bounds,
+}
+
+fn be16(b: &[u8], off: usize) -> u16 {
+    u16::from_be_bytes([b[off], b[off + 1]])
+}
+fn be32(b: &[u8], off: usize) -> u32 {
+    u32::from_be_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
+}
+fn be64(b: &[u8], off: usize) -> u64 {
+    u64::from_be_bytes([
+        b[off],
+        b[off + 1],
+        b[off + 2],
+        b[off + 3],
+        b[off + 4],
+        b[off + 5],
+        b[off + 6],
+        b[off + 7],
+    ])
+}
+
+impl Frame {
+    pub fn parse(plain: &[u8]) -> Result<Frame, FrameError> {
+        if plain.is_empty() {
+            return Err(FrameError::Short);
+        }
+        match plain[0] {
+            0x01 => {
+                if plain.len() < DATA_HDR {
+                    return Err(FrameError::Short);
+                }
+                let n = be16(plain, 1) as usize;
+                if DATA_HDR + n > plain.len() {
+                    return Err(FrameError::Bounds);
+                }
+                Ok(Frame::Data {
+                    seq: be32(plain, 3),
+                    data: plain[DATA_HDR..DATA_HDR + n].to_vec(),
+                })
+            }
+            0x02 => {
+                if plain.len() < FRAG_HDR {
+                    return Err(FrameError::Short);
+                }
+                let msg_id = be16(plain, 1);
+                let seq = be32(plain, 3);
+                let off = be16(plain, 7);
+                let total = be16(plain, 9);
+                let n = be16(plain, 11) as usize;
+                if FRAG_HDR + n > plain.len() || off as usize + n > total as usize {
+                    return Err(FrameError::Bounds);
+                }
+                Ok(Frame::Frag {
+                    msg_id,
+                    seq,
+                    off,
+                    total,
+                    data: plain[FRAG_HDR..FRAG_HDR + n].to_vec(),
+                })
+            }
+            0x03 => {
+                // KeepMoved: type | 1 | sid u32 ; KeepInPlace: type | 2 | n u16 | datagram[n]
+                let (kind, data) = if plain.len() >= 6 && plain[1] == 1 {
+                    (Some(1u8), plain[2..6].to_vec())
+                } else if plain.len() >= 4 && plain[1] == 2 {
+                    let n = be16(plain, 2) as usize;
+                    if 4 + n <= plain.len() {
+                        (Some(2u8), plain[4..4 + n].to_vec())
+                    } else {
+                        (None, Vec::new())
+                    }
+                } else {
+                    (None, Vec::new())
+                };
+                Ok(Frame::Keepalive { kind, data })
+            }
+            0x04 => {
+                if plain.len() < 6 {
+                    return Err(FrameError::Short);
+                }
+                let round = be32(plain, 1);
+                let n = plain[5] as usize;
+                if 6 + 3 * n > plain.len() {
+                    return Err(FrameError::Bounds);
+                }
+                let mut specs = Vec::with_capacity(n);
+                for i in 0..n {
+                    let off = 6 + 3 * i;
+                    specs.push((be16(plain, off), plain[off + 2]));
+                }
+                Ok(Frame::ProbeReq { round, specs })
+            }
+            0x05 => {
+                if plain.len() < 7 {
+                    return Err(FrameError::Short);
+                }
+                Ok(Frame::Probe {
+                    round: be32(plain, 1),
+                    size: be16(plain, 5),
+                })
+            }
+            0x06 => {
+                if plain.len() < 7 {
+                    return Err(FrameError::Short);
+                }
+                Ok(Frame::ShapeCfg {
+                    low: be16(plain, 1),
+                    high: be16(plain, 3),
+                    largest: be16(plain, 5),
+                })
+            }
+            0x07 => {
+                if plain.len() < 7 {
+                    return Err(FrameError::Short);
+                }
+                Ok(Frame::FecData {
+                    generation: be32(plain, 1),
+                    index: be16(plain, 5),
+                    inner: plain[7..].to_vec(),
+                })
+            }
+            0x08 => {
+                if plain.len() < 13 {
+                    return Err(FrameError::Short);
+                }
+                let e = be16(plain, 7) as usize;
+                if 13 + e > plain.len() {
+                    return Err(FrameError::Bounds);
+                }
+                Ok(Frame::FecRepair {
+                    generation: be32(plain, 1),
+                    k: be16(plain, 5),
+                    e: be16(plain, 7),
+                    seed: be32(plain, 9),
+                    coded: plain[13..13 + e].to_vec(),
+                })
+            }
+            0x09 => {
+                if plain.len() < FEC_CFG_LEN {
+                    return Err(FrameError::Short);
+                }
+                Ok(Frame::FecCfg {
+                    repairs: be16(plain, 1),
+                    loss: be16(plain, 3),
+                    flags: if plain.len() >= FEC_CFG_FLAGS_LEN {
+                        plain[5]
+                    } else {
+                        0
+                    },
+                })
+            }
+            0x0a => {
+                if plain.len() < ACK_LEN {
+                    return Err(FrameError::Short);
+                }
+                Ok(Frame::Ack {
+                    path: plain[1],
+                    counter: be64(plain, 2),
+                    packets: be64(plain, 10),
+                    bytes: be64(plain, 18),
+                    received_at: be64(plain, 26),
+                    held: be32(plain, 34),
+                })
+            }
+            0x0b => {
+                if plain.len() < STATUS_LEN {
+                    return Err(FrameError::Short);
+                }
+                Ok(Frame::Status {
+                    hop: plain[1],
+                    rtt_ms: be16(plain, 2),
+                    loss: be16(plain, 4),
+                    rate_kbps: be32(plain, 6),
+                    low: be16(plain, 10),
+                    high: be16(plain, 12),
+                })
+            }
+            0x0c => Ok(Frame::Unknown(0x0c)), // FECDATAR: parsed by the FEC layer
+            0x0d => {
+                if plain.len() < 2 {
+                    return Err(FrameError::Short);
+                }
+                let n = plain[1] as usize;
+                if 2 + 7 * n > plain.len() {
+                    return Err(FrameError::Bounds);
+                }
+                let mut items = Vec::with_capacity(n);
+                for i in 0..n {
+                    let off = 2 + 7 * i;
+                    items.push((be32(plain, off), be16(plain, off + 4), plain[off + 6]));
+                }
+                Ok(Frame::Nack { items })
+            }
+            0x0e => {
+                if plain.len() < 9 {
+                    return Err(FrameError::Short);
+                }
+                let n = plain[8] as usize;
+                if 9 + n > plain.len() {
+                    return Err(FrameError::Bounds);
+                }
+                Ok(Frame::Kem {
+                    kind: plain[1],
+                    n: plain[2],
+                    index: plain[3],
+                    seed: be32(plain, 4),
+                    data: plain[9..9 + n].to_vec(),
+                })
+            }
+            0x0f => {
+                if plain.len() < 7 {
+                    return Err(FrameError::Short);
+                }
+                let n = be16(plain, 1) as usize;
+                if 7 + n > plain.len() {
+                    return Err(FrameError::Bounds);
+                }
+                Ok(Frame::Stream {
+                    token: be32(plain, 3),
+                    data: plain[7..7 + n].to_vec(),
+                })
+            }
+            0x10 => {
+                if plain.len() < 3 {
+                    return Err(FrameError::Short);
+                }
+                let n = plain[1] as usize;
+                if n == 0 {
+                    return Ok(Frame::Ports {
+                        ask: true,
+                        carry: plain[2],
+                        ports: Vec::new(),
+                    });
+                }
+                if n > 64 || 2 + 2 * n > plain.len() {
+                    return Err(FrameError::Bounds);
+                }
+                let mut ports = Vec::with_capacity(n);
+                for i in 0..n {
+                    ports.push(be16(plain, 2 + 2 * i));
+                }
+                Ok(Frame::Ports {
+                    ask: false,
+                    carry: 0,
+                    ports,
+                })
+            }
+            t => Ok(Frame::Unknown(t)),
+        }
+    }
+}
+
+/// Encode one DATA frame, zero-padded to at least `pad_to` bytes.
+pub fn build_data(data: &[u8], seq: u32, pad_to: usize) -> Result<Vec<u8>, FrameError> {
+    if data.len() > 0xffff {
+        return Err(FrameError::Bounds);
+    }
+    let need = DATA_HDR + data.len();
+    let len = pad_to.max(need);
+    let mut b = vec![0u8; len];
+    b[0] = 0x01;
+    b[1..3].copy_from_slice(&(data.len() as u16).to_be_bytes());
+    b[3..7].copy_from_slice(&seq.to_be_bytes());
+    b[DATA_HDR..need].copy_from_slice(data);
+    Ok(b)
+}
+
+pub fn build_keepalive(pad_to: usize) -> Vec<u8> {
+    vec![0x03; 1].into_iter().chain(std::iter::repeat(0).take(pad_to.saturating_sub(1))).collect()
+}
+
+/// Encode one FRAG frame.
+pub fn build_frag(
+    msg_id: u16,
+    seq: u32,
+    off: u16,
+    total: u16,
+    data: &[u8],
+    pad_to: usize,
+) -> Result<Vec<u8>, FrameError> {
+    if data.len() > 0xffff || off as usize + data.len() > total as usize {
+        return Err(FrameError::Bounds);
+    }
+    let need = FRAG_HDR + data.len();
+    let len = pad_to.max(need);
+    let mut b = vec![0u8; len];
+    b[0] = 0x02;
+    b[1..3].copy_from_slice(&msg_id.to_be_bytes());
+    b[3..7].copy_from_slice(&seq.to_be_bytes());
+    b[7..9].copy_from_slice(&off.to_be_bytes());
+    b[9..11].copy_from_slice(&total.to_be_bytes());
+    b[11..13].copy_from_slice(&(data.len() as u16).to_be_bytes());
+    b[FRAG_HDR..need].copy_from_slice(data);
+    Ok(b)
+}
+
+impl From<FrameError> for CryptoError {
+    fn from(e: FrameError) -> Self {
+        match e {
+            FrameError::Short => CryptoError::Short,
+            FrameError::Bounds => CryptoError::Malformed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_roundtrip() {
+        let f = build_data(b"hello", 7, 32).unwrap();
+        assert_eq!(f.len(), 32);
+        match Frame::parse(&f).unwrap() {
+            Frame::Data { seq, data } => {
+                assert_eq!(seq, 7);
+                assert_eq!(data, b"hello");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn keepalive_parses() {
+        let f = build_keepalive(16);
+        assert_eq!(Frame::parse(&f).unwrap(), Frame::Keepalive { kind: None, data: vec![] });
+    }
+}

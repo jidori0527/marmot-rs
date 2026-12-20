@@ -1,0 +1,11 @@
+[package]
+name = "tsubasa-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "tsubasa-cli"
+path = "src/main.rs"
+
+[dependencies]
+tsubasa-core = { path = "../tsubasa-core" }
