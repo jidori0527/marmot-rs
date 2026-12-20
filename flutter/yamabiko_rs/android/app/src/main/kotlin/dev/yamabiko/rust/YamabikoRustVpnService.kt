@@ -24,6 +24,8 @@ class YamabikoRustVpnService : VpnService() {
         val server = intent?.getStringExtra("server") ?: ""
         val password = intent?.getStringExtra("password") ?: ""
         val sni = intent?.getStringExtra("sni") ?: "www.cloudflare.com"
+        val perAppMode = intent?.getStringExtra("perAppMode") ?: "off"
+        val perApp = intent?.getStringArrayListExtra("perApp") ?: arrayListOf()
         if (server.isEmpty() || password.isEmpty()) {
             Log.e(TAG, "missing server/password")
             stopSelf()
@@ -38,10 +40,34 @@ class YamabikoRustVpnService : VpnService() {
             .addDnsServer("1.1.1.1")
             .setBlocking(true)
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
-        try {
-            // The tunnel's own UDP must not be routed back into it.
-            builder.addDisallowedApplication(packageName)
-        } catch (_: Exception) {
+        // Per-app routing (分应用代理): the system VPN filters by package name.
+        //   allow → only the ticked apps enter the tunnel (our own app is not
+        //           in their list, so its UDP stays outside automatically);
+        //   block → the ticked apps and our own app stay outside;
+        //   off   → everything but our own app enters.
+        val allowed = perApp.filter { it.isNotEmpty() && it != packageName }
+        if (perAppMode == "allow" && allowed.isNotEmpty()) {
+            for (p in allowed) {
+                try {
+                    builder.addAllowedApplication(p)
+                } catch (_: Exception) {
+                }
+            }
+        } else {
+            try {
+                // The tunnel's own UDP must not be routed back into it.
+                builder.addDisallowedApplication(packageName)
+            } catch (_: Exception) {
+            }
+            if (perAppMode == "block") {
+                for (p in perApp) {
+                    if (p.isEmpty() || p == packageName) continue
+                    try {
+                        builder.addDisallowedApplication(p)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
         }
         val pfd = try {
             builder.establish()

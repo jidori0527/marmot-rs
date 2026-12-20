@@ -9,7 +9,16 @@ import 'widgets.dart';
 
 class NodeEditPage extends StatefulWidget {
   final NodeConfig? node;
-  const NodeEditPage({super.key, this.node});
+  final String initialName;
+  final String initialServer;
+  final String initialPassword;
+  const NodeEditPage({
+    super.key,
+    this.node,
+    this.initialName = '',
+    this.initialServer = '',
+    this.initialPassword = '',
+  });
 
   @override
   State<NodeEditPage> createState() => _NodeEditPageState();
@@ -27,9 +36,11 @@ class _NodeEditPageState extends State<NodeEditPage> {
   void initState() {
     super.initState();
     final n = widget.node;
-    _name = TextEditingController(text: n?.name ?? '');
-    _server = TextEditingController(text: n?.server ?? '');
-    _password = TextEditingController(text: n?.password ?? '');
+    _name = TextEditingController(text: n?.name ?? widget.initialName);
+    _server = TextEditingController(text: n?.server ?? widget.initialServer);
+    _password = TextEditingController(
+      text: n?.password ?? widget.initialPassword,
+    );
     _sni = TextEditingController(
       text: n == null ? '' : (n.sni == 'www.cloudflare.com' ? '' : n.sni),
     );
@@ -63,7 +74,6 @@ class _NodeEditPageState extends State<NodeEditPage> {
         password: password,
         sni: _sni.text,
       );
-      if (s.activeNodeId.isEmpty) await s.selectNode(s.nodes.last.id);
     } else {
       await s.updateNode(
         widget.node!.id,

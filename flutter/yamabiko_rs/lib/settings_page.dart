@@ -1,9 +1,13 @@
-// Yamabiko Rust — settings: appearance, design tokens, update check.
+// Yamabiko Rust — the 设置 (settings) page, after the trial client:
+// 外观与主题, 分流与代理 (分应用代理), 运行诊断 (诊断日志), 设计 (设计参数) and
+// 版本与更新 (检查更新).
 
 import 'package:flutter/material.dart';
 
 import 'app_state.dart';
 import 'design_page.dart';
+import 'logs_page.dart';
+import 'per_app_page.dart';
 import 'theme.dart';
 import 'update.dart';
 import 'widgets.dart';
@@ -17,6 +21,10 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   bool _checking = false;
+
+  void _push(Widget page) {
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+  }
 
   Future<void> _checkUpdates() async {
     if (_checking) return;
@@ -77,9 +85,10 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  void _openDesign(BuildContext context) {
-    Navigator.of(context)
-        .push(MaterialPageRoute<void>(builder: (_) => const DesignPage()));
+  String _perAppLine(AppState s) {
+    if (s.perAppMode == 'off') return '关闭 · 全部应用走隧道';
+    if (s.perAppMode == 'allow') return '仅选中的 ${s.perApp.length} 个应用走隧道';
+    return '${s.perApp.length} 个应用不走隧道';
   }
 
   @override
@@ -96,82 +105,131 @@ class _SettingsPageState extends State<SettingsPage> {
               const PageHeader(title: '设置'),
               Expanded(
                 child: ListView(
-                  padding: const EdgeInsets.only(top: 4, bottom: 104),
+                  padding: EdgeInsets.only(
+                    bottom: MediaQuery.paddingOf(context).bottom + 104,
+                  ),
                   children: [
+                    const _SectionLabel('外观与主题'),
                     AppCard(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const SectionHeader('外观'),
-                          const SizedBox(height: 12),
                           SegmentedControl<String>(
                             values: const ['auto', 'light', 'dark'],
-                            labels: const ['跟随系统', '浅色', '深色'],
+                            labels: const ['自动', '浅色', '深色'],
                             value: s.themeMode,
-                            onChanged: (v) => s.setThemeMode(v),
+                            onChanged: s.setThemeMode,
                           ),
-                          const SizedBox(height: 16),
-                          Text(
-                            '主题色',
+                          const SizedBox(height: 14),
+                          SizedBox(
+                            height: 62,
+                            child: ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: yamabikoPalettes.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(width: 4),
+                              itemBuilder: (context, i) {
+                                final p = yamabikoPalettes[i];
+                                return _PaletteDot(
+                                  palette: p,
+                                  selected: p.id == s.palette,
+                                  onTap: () => s.setPalette(p.id),
+                                );
+                              },
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const _SectionLabel('分流与代理'),
+                    AppCard(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: Column(
+                          children: [
+                            _Entry(
+                              icon: Icons.apps_outlined,
+                              title: '分应用代理',
+                              subtitle: _perAppLine(s),
+                              onTap: () => _push(const PerAppPage()),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const _SectionLabel('运行诊断'),
+                    AppCard(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: _Entry(
+                          icon: Icons.bug_report_outlined,
+                          title: '诊断日志',
+                          onTap: () => _push(const LogsPage()),
+                        ),
+                      ),
+                    ),
+                    const _SectionLabel('设计'),
+                    AppCard(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: _Entry(
+                          icon: Icons.tune,
+                          title: '设计参数',
+                          subtitle: '圆角 · 间距 · 字号 · 阴影 · 玻璃材质，随时可调',
+                          onTap: () => _push(const DesignPage()),
+                        ),
+                      ),
+                    ),
+                    const _SectionLabel('版本与更新'),
+                    AppCard(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                          ),
+                          leading: Icon(
+                            Icons.system_update_outlined,
+                            color: YamabikoColors.green,
+                            size: 22,
+                          ),
+                          title: const Text(
+                            '检查更新',
                             style: TextStyle(
-                              fontSize: 13,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: Text(
+                            _checking ? '正在检查…' : '来自 GitHub Releases',
+                            style: TextStyle(
+                              fontSize: 12,
                               color: YamabikoColors.muted(context),
                             ),
                           ),
-                          const SizedBox(height: 10),
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 10,
-                            children: [
-                              for (final p in yamabikoPalettes)
-                                _PaletteDot(
-                                  id: p.id,
-                                  name: p.name,
-                                  color: p.accent,
-                                  selected: s.palette == p.id,
-                                  onTap: () => s.setPalette(p.id),
+                          trailing: _checking
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : Icon(
+                                  Icons.chevron_right,
+                                  color: YamabikoColors.muted(context),
                                 ),
-                            ],
-                          ),
-                        ],
+                          onTap: _checking ? null : _checkUpdates,
+                        ),
                       ),
                     ),
-                    AppCard(
-                      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-                      child: Column(
-                        children: [
-                          _LinkRow(
-                            icon: Icons.tune_rounded,
-                            label: '设计参数',
-                            sub: '圆角 · 字号 · 玻璃材质 · 恢复默认',
-                            onTap: () => _openDesign(context),
-                          ),
-                          Divider(
-                            height: 1,
-                            thickness: 1,
-                            color: YamabikoColors.muted(context)
-                                .withValues(alpha: 0.15),
-                          ),
-                          _LinkRow(
-                            icon: Icons.system_update_alt_rounded,
-                            label: '检查更新',
-                            sub: _checking ? '正在检查…' : '来自 GitHub Releases',
-                            trailing: _checking
-                                ? const SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : null,
-                            onTap: _checkUpdates,
-                          ),
-                        ],
-                      ),
-                    ),
+                    const SizedBox(height: 22),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+                      padding: const EdgeInsets.fromLTRB(24, 0, 24, 0),
                       child: Text(
                         'Yamabiko Rust $kAppVersion · 核心 crates/tsubasa-core',
                         textAlign: TextAlign.center,
@@ -192,125 +250,116 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 }
 
-class _LinkRow extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String sub;
-  final Widget? trailing;
-  final VoidCallback onTap;
-  const _LinkRow({
-    required this.icon,
-    required this.label,
-    required this.sub,
-    required this.onTap,
-    this.trailing,
-  });
+class _SectionLabel extends StatelessWidget {
+  final String text;
+  const _SectionLabel(this.text);
 
   @override
   Widget build(BuildContext context) {
-    final muted = YamabikoColors.muted(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(10, 12, 6, 12),
-        child: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: YamabikoColors.green.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(11),
-              ),
-              child: Icon(icon, size: 19, color: YamabikoColors.green),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    label,
-                    style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    sub,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: muted),
-                  ),
-                ],
-              ),
-            ),
-            if (trailing != null) trailing!,
-            Icon(Icons.chevron_right_rounded, size: 20, color: muted),
-          ],
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(22, 14, 22, 6),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w600,
+          color: YamabikoColors.muted(context),
         ),
       ),
     );
   }
 }
 
+class _Entry extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+  const _Entry({
+    required this.icon,
+    required this.title,
+    this.subtitle = '',
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+      leading: Icon(icon, color: YamabikoColors.green, size: 22),
+      title: Text(
+        title,
+        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+      ),
+      subtitle: subtitle.isEmpty
+          ? null
+          : Text(
+              subtitle,
+              style: TextStyle(
+                fontSize: 12,
+                color: YamabikoColors.muted(context),
+              ),
+            ),
+      trailing: Icon(Icons.chevron_right, color: YamabikoColors.muted(context)),
+      onTap: onTap,
+    );
+  }
+}
+
 class _PaletteDot extends StatelessWidget {
-  final String id;
-  final String name;
-  final Color color;
+  final YamabikoPalette palette;
   final bool selected;
   final VoidCallback onTap;
   const _PaletteDot({
-    required this.id,
-    required this.name,
-    required this.color,
+    required this.palette,
     required this.selected,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final color = palette.accent;
     return GestureDetector(
       onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 34,
-            height: 34,
-            decoration: BoxDecoration(
-              color: color,
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: selected ? Colors.white : Colors.transparent,
-                width: 3,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: selected ? Colors.white : Colors.transparent,
+                  width: 3,
+                ),
+                boxShadow: selected
+                    ? [
+                        BoxShadow(
+                          color: color.withValues(alpha: 0.45),
+                          blurRadius: 10,
+                        ),
+                      ]
+                    : null,
               ),
-              boxShadow: selected
-                  ? [
-                      BoxShadow(
-                        color: color.withValues(alpha: 0.45),
-                        blurRadius: 10,
-                      ),
-                    ]
+              child: selected
+                  ? const Icon(Icons.check, size: 16, color: Colors.white)
                   : null,
             ),
-            child: selected
-                ? const Icon(Icons.check, size: 16, color: Colors.white)
-                : null,
-          ),
-          const SizedBox(height: 4),
-          Text(
-            name,
-            style: TextStyle(
-              fontSize: 10,
-              color: YamabikoColors.muted(context),
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+            const SizedBox(height: 4),
+            Text(
+              palette.name,
+              style: TextStyle(
+                fontSize: 10,
+                color: YamabikoColors.muted(context),
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w400,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

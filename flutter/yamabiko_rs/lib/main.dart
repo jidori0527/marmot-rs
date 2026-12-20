@@ -206,7 +206,7 @@ class _MainShellState extends State<MainShell> {
           GlassTabItem(
             icon: Icons.dns_rounded,
             selectedIcon: Icons.dns_rounded,
-            label: '节点',
+            label: '代理',
           ),
           GlassTabItem(
             icon: Icons.settings_outlined,

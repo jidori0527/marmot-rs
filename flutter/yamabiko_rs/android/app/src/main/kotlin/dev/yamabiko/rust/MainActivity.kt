@@ -13,6 +13,8 @@ class MainActivity : FlutterActivity() {
     private var pendingServer = ""
     private var pendingPassword = ""
     private var pendingSni = "www.cloudflare.com"
+    private var pendingPerAppMode = "off"
+    private var pendingPerApp: ArrayList<String> = arrayListOf()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -23,6 +25,8 @@ class MainActivity : FlutterActivity() {
                         val server = call.argument<String>("server") ?: ""
                         val password = call.argument<String>("password") ?: ""
                         val sni = call.argument<String>("sni") ?: "www.cloudflare.com"
+                        val perAppMode = call.argument<String>("perAppMode") ?: "off"
+                        val perApp = ArrayList(call.argument<List<String>>("perApp") ?: emptyList())
                         if (server.isEmpty() || password.isEmpty()) {
                             result.error("config", "server and password are required", null)
                             return@setMethodCallHandler
@@ -33,9 +37,11 @@ class MainActivity : FlutterActivity() {
                             pendingServer = server
                             pendingPassword = password
                             pendingSni = sni
+                            pendingPerAppMode = perAppMode
+                            pendingPerApp = perApp
                             startActivityForResult(prepare, REQ_VPN)
                         } else {
-                            result.success(startTunnel(server, password, sni))
+                            result.success(startTunnel(server, password, sni, perAppMode, perApp))
                         }
                     }
                     "stopVpn" -> {
@@ -47,6 +53,24 @@ class MainActivity : FlutterActivity() {
                     }
                     "vpnActive" -> result.success(YamabikoRustVpnService.isUp)
                     "stats" -> result.success(RustTunnel.nativeStats())
+                    "logs" -> result.success(RustTunnel.nativeLogs() ?: "")
+                    "listApps" -> {
+                        try {
+                            val pm = packageManager
+                            val apps = pm.getInstalledApplications(0)
+                                .filter { pm.getLaunchIntentForPackage(it.packageName) != null }
+                                .map {
+                                    mapOf(
+                                        "package" to it.packageName,
+                                        "label" to pm.getApplicationLabel(it).toString()
+                                    )
+                                }
+                                .sortedBy { (it["label"] ?: "").lowercase() }
+                            result.success(apps)
+                        } catch (e: Exception) {
+                            result.success(emptyList<Map<String, String>>())
+                        }
+                    }
                     "openUrl" -> {
                         val url = call.argument<String>("url") ?: ""
                         if (url.isEmpty()) {
@@ -68,13 +92,21 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private fun startTunnel(server: String, password: String, sni: String): Boolean {
+    private fun startTunnel(
+        server: String,
+        password: String,
+        sni: String,
+        perAppMode: String = "off",
+        perApp: List<String> = emptyList()
+    ): Boolean {
         return try {
             startForegroundService(
                 Intent(this, YamabikoRustVpnService::class.java).apply {
                     putExtra("server", server)
                     putExtra("password", password)
                     putExtra("sni", sni)
+                    putExtra("perAppMode", perAppMode)
+                    putStringArrayListExtra("perApp", ArrayList(perApp))
                 }
             )
             true
@@ -90,7 +122,7 @@ class MainActivity : FlutterActivity() {
             val r = pendingResult
             pendingResult = null
             if (resultCode == Activity.RESULT_OK) {
-                r?.success(startTunnel(pendingServer, pendingPassword, pendingSni))
+                r?.success(startTunnel(pendingServer, pendingPassword, pendingSni, pendingPerAppMode, pendingPerApp))
             } else {
                 r?.success(false)
             }
