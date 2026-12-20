@@ -7,7 +7,15 @@ object RustTunnel {
     }
 
     /** Hand the TUN fd and the server settings to the Rust loop; returns a handle. */
-    external fun nativeStart(fd: Int, server: String, password: String, sni: String, split: String, tunAddr: String): Long
+    external fun nativeStart(
+        fd: Int,
+        server: String,
+        password: String,
+        sni: String,
+        split: String,
+        tunAddr: String,
+        domestic: String
+    ): Long
 
     /** Stop the loop and join its thread. */
     external fun nativeStop(handle: Long)
@@ -23,4 +31,10 @@ object RustTunnel {
 
     /** The embedded China CIDR set: {"date":"...","count":N}. */
     external fun nativeChnrouteInfo(): String?
+
+    /** Every country code the registries table has (route.domestic), as JSON. */
+    external fun nativeCountries(): String?
+
+    /** {"cc":"cn","count":N} for one home country. */
+    external fun nativeDomesticInfo(cc: String): String?
 }

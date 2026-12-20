@@ -353,8 +353,14 @@ class AppState extends ChangeNotifier {
   String themeMode = 'auto';
   String palette = 'nozomi';
   SplitMode split = SplitMode.rule;
-  String chnrouteDate = '';
-  int chnrouteCount = 0;
+  // 家乡国家 (route.domestic): 'none' or a two-letter code; its registered
+  // IPv4 networks go direct in 规则模式.
+  String domestic = 'cn';
+  int domesticCount = 0;
+  List<String> countryCodes = [];
+  // IPv6: 'block' (default, stays on the phone) or 'tunnel' (route.ipv6 =
+  // tunnel: carried when the node's 内网地址 names an IPv6 address).
+  String ipv6Mode = 'block';
 
   // Nodes.
   final List<NodeConfig> nodes = [];
@@ -411,6 +417,9 @@ class AppState extends ChangeNotifier {
     split = sp.getString('split') == 'global'
         ? SplitMode.global
         : SplitMode.rule;
+    final dm = (sp.getString('domestic') ?? 'cn').trim().toLowerCase();
+    domestic = dm.isEmpty ? 'cn' : dm;
+    ipv6Mode = sp.getString('ipv6') == 'tunnel' ? 'tunnel' : 'block';
     perAppMode = sp.getString('per_app_mode') ?? 'off';
     perApp = sp.getStringList('per_app') ?? [];
     subUrl = sp.getString('sub_url') ?? '';
@@ -503,16 +512,49 @@ class AppState extends ChangeNotifier {
     await start();
   }
 
-  /// 国内网段（分流用的 chnroute）的生成日期与条数，来自 Rust 核心。
-  Future<void> loadChnrouteInfo() async {
-    if (chnrouteCount > 0) return;
+  /// 家乡国家：可选代码表 + 当前国家登记的网段数，来自 Rust 核心。
+  Future<void> loadDomesticInfo() async {
     try {
-      final raw = await _ch.invokeMethod<String>('chnrouteInfo') ?? '';
+      if (countryCodes.isEmpty) {
+        final raw = await _ch.invokeMethod<String>('countries') ?? '[]';
+        final list = jsonDecode(raw);
+        if (list is List) countryCodes = [for (final e in list) '$e'];
+      }
+      if (domestic == 'none') {
+        domesticCount = 0;
+        notifyListeners();
+        return;
+      }
+      final raw =
+          await _ch.invokeMethod<String>('domesticInfo', {'cc': domestic}) ??
+          '';
       final m = jsonDecode(raw) as Map<String, dynamic>;
-      chnrouteDate = (m['date'] as String?) ?? '';
-      chnrouteCount = (m['count'] as num?)?.toInt() ?? 0;
+      domesticCount = (m['count'] as num?)?.toInt() ?? 0;
       notifyListeners();
     } catch (_) {}
+  }
+
+  Future<void> setDomestic(String cc) async {
+    var v = cc.trim().toLowerCase();
+    if (v.isEmpty) v = 'none';
+    if (v == domestic) return;
+    domestic = v;
+    domesticCount = 0;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('domestic', v);
+    await loadDomesticInfo();
+    if (isConnected) await restart();
+  }
+
+  Future<void> setIpv6Mode(String m) async {
+    final v = m == 'tunnel' ? 'tunnel' : 'block';
+    if (v == ipv6Mode) return;
+    ipv6Mode = v;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('ipv6', v);
+    if (isConnected) await restart();
   }
 
   Future<void> setPerAppMode(String v) async {
@@ -868,11 +910,22 @@ class AppState extends ChangeNotifier {
       if (hr != null) {
         server = node.serverAt(hr.$1 + _rng.nextInt(hr.$2 - hr.$1 + 1));
       }
+      // route.ipv6 = tunnel: the stack carries IPv6 when 内网地址 names an
+      // IPv6 address. Blank/4-only 内网地址 gets the default fd09::2/64; in
+      // block mode the IPv6 address is left out and IPv6 stays on the phone.
+      var tunAddr = node.tunAddr.trim();
+      if (ipv6Mode == 'tunnel' &&
+          !tunAddr.split(',').any((e) => e.contains(':'))) {
+        tunAddr = tunAddr.isEmpty
+            ? '10.9.0.2/24,fd09::2/64'
+            : '$tunAddr,fd09::2/64';
+      }
       final ok = await _ch.invokeMethod<bool>('startVpn', {
         'server': server,
         'password': node.password,
         'sni': node.sni,
-        'tunAddr': node.tunAddr,
+        'tunAddr': tunAddr,
+        'domestic': domestic == 'none' ? '' : domestic,
         'perAppMode': perAppMode,
         'perApp': perAppMode == 'off' ? <String>[] : perApp,
         'split': split == SplitMode.global ? 'global' : 'rule',

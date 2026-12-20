@@ -20,6 +20,7 @@ static S_SESSION: AtomicU32 = AtomicU32::new(0);
 static S_TUN_IN: AtomicU64 = AtomicU64::new(0);
 static S_TUN_OUT: AtomicU64 = AtomicU64::new(0);
 static S_V6: AtomicU64 = AtomicU64::new(0);
+static S_SIX: AtomicU64 = AtomicU64::new(0);
 static S_TCP_IN: AtomicU64 = AtomicU64::new(0);
 static S_FLOWS: AtomicU64 = AtomicU64::new(0);
 static S_SFX: AtomicU64 = AtomicU64::new(0);
@@ -58,7 +59,7 @@ fn set_err(e: String) {
 
 fn reset_stats() {
     for a in [
-        &S_TUN_IN, &S_TUN_OUT, &S_V6, &S_TCP_IN, &S_FLOWS, &S_SFX, &S_SFRX, &S_SENT, &S_RECV,
+        &S_TUN_IN, &S_TUN_OUT, &S_V6, &S_SIX, &S_TCP_IN, &S_FLOWS, &S_SFX, &S_SFRX, &S_SENT, &S_RECV,
         &S_TX_BYTES, &S_RX_BYTES, &S_SFX_BYTES, &S_SFRX_BYTES,
         &S_RAW_TX_BYTES, &S_RAW_RX_BYTES,
         &S_RTT_US, &S_MIN_RTT_US, &S_LOSS_PM, &S_CWND, &S_SENT_PKTS, &S_DELIVERED,
@@ -99,12 +100,13 @@ pub fn stats_json() -> String {
         .and_then(|g| g.clone())
         .unwrap_or_default();
     format!(
-        "{{\"up\":{},\"session\":\"{:08x}\",\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"err\":\"{}\"}}",
+        "{{\"up\":{},\"session\":\"{:08x}\",\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"six_flows\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"err\":\"{}\"}}",
         S_UP.load(Ordering::Relaxed),
         S_SESSION.load(Ordering::Relaxed),
         S_TUN_IN.load(Ordering::Relaxed),
         S_TUN_OUT.load(Ordering::Relaxed),
         S_V6.load(Ordering::Relaxed),
+        S_SIX.load(Ordering::Relaxed),
         S_TCP_IN.load(Ordering::Relaxed),
         S_FLOWS.load(Ordering::Relaxed),
         S_SFX.load(Ordering::Relaxed),
@@ -186,29 +188,63 @@ fn log(msg: &str) {
     eprintln!("yamabiko-rust: {msg}");
 }
 
-/// "10.9.0.2/24" (or a bare IPv4) -> the TUN's own address; anything else
-/// leaves the default 10.9.0.2.
+/// "10.9.0.2/24" (or a bare IPv4) -> the TUN's own IPv4 address; a comma
+/// separated tun-addr may carry an IPv6 address too. Anything else leaves
+/// the default 10.9.0.2.
 fn tun_local(s: &str) -> [u8; 4] {
-    let ip = s.trim().split('/').next().unwrap_or("").trim();
-    let mut out = [10u8, 9, 0, 2];
-    let mut n = 0;
-    for part in ip.split('.') {
-        if n >= 4 {
-            return [10, 9, 0, 2];
+    for entry in s.split(',') {
+        let ip = entry.trim().split('/').next().unwrap_or("").trim();
+        if ip.is_empty() || ip.contains(':') {
+            continue;
         }
-        match part.parse::<u8>() {
-            Ok(v) => {
-                out[n] = v;
-                n += 1;
+        let mut out = [10u8, 9, 0, 2];
+        let mut n = 0;
+        let mut ok = true;
+        for part in ip.split('.') {
+            if n >= 4 {
+                ok = false;
+                break;
             }
-            Err(_) => return [10, 9, 0, 2],
+            match part.parse::<u8>() {
+                Ok(v) => {
+                    out[n] = v;
+                    n += 1;
+                }
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok && n == 4 {
+            return out;
         }
     }
-    if n == 4 {
-        out
-    } else {
-        [10, 9, 0, 2]
+    [10, 9, 0, 2]
+}
+
+/// "…,fd09::2/64" -> the IPv6 address the stack carries IPv6 on. None when
+/// tun_addr names no IPv6 address: route.ipv6 stays refused (the default).
+fn tun_local6(s: &str) -> Option<[u8; 16]> {
+    for entry in s.split(',') {
+        let ip = entry.trim().split('/').next().unwrap_or("").trim();
+        if !ip.contains(':') {
+            continue;
+        }
+        if let Ok(a) = ip.parse::<std::net::Ipv6Addr>() {
+            return Some(a.octets());
+        }
     }
+    None
+}
+
+/// The home country for `route.domestic`: blank or "none" -> None, a
+/// two-letter code the registries table has -> Some(lowercase pair), any
+/// other value -> None (the caller logs it).
+fn route_domestic(s: &str) -> Option<[u8; 2]> {
+    let n = tsubasa_core::countries::normalize(s)?;
+    let b = n.as_bytes();
+    Some([b[0], b[1]])
 }
 
 fn run_tun(
@@ -218,6 +254,7 @@ fn run_tun(
     sni: &str,
     split: &str,
     tun_addr: &str,
+    domestic: &str,
     stop: Arc<AtomicBool>,
 ) {
     use std::time::Instant as StdInstant;
@@ -274,23 +311,46 @@ fn run_tun(
             | 0xa500_0000
     };
     let local = tun_local(tun_addr);
-    if local != [10, 9, 0, 2] {
+    let local6 = tun_local6(tun_addr);
+    if local != [10, 9, 0, 2] || local6.is_some() {
+        let a6 = local6
+            .map(|a| format!(" + {}", std::net::Ipv6Addr::from(a)))
+            .unwrap_or_default();
         log(&format!(
-            "tun addr: {}.{}.{}.{}",
-            local[0], local[1], local[2], local[3]
+            "tun addr: {}.{}.{}.{}{}",
+            local[0], local[1], local[2], local[3], a6
         ));
     }
-    let mut net = NetStack::new(local);
+    let mut net = NetStack::new(local, local6);
     let rule_mode = split != "global";
+    let dom = route_domestic(domestic);
+    if rule_mode
+        && dom.is_none()
+        && !domestic.trim().is_empty()
+        && domestic.trim() != "none"
+    {
+        log(&format!("domestic: {domestic} 不在登记表里，全部经隧道"));
+    }
     net.set_route(RouteCfg {
         rule_mode,
-        china_direct: true,
+        domestic: dom,
     });
-    log(if rule_mode {
-        "route: 规则模式（国内 IP 直连，其余经隧道）"
+    let route_msg = if rule_mode {
+        match dom {
+            Some(cc) => {
+                let code = std::str::from_utf8(&cc).unwrap_or("?");
+                format!(
+                    "route: 规则模式（{} 登记网段直连 {} 条，其余经隧道）",
+                    code,
+                    tsubasa_core::countries::count(code)
+                )
+            }
+            None => "route: 规则模式（无直连国家，全部经隧道）".to_string(),
+        }
     } else {
-        "route: 全局模式（全部经隧道）"
-    });
+        "route: 全局模式（全部经隧道）".to_string()
+    };
+    log(&route_msg);
     let mut fetch_job: Option<fetch::FetchDrive> = None;
 
     let mut buf = [0u8; 4096];
@@ -311,10 +371,11 @@ fn run_tun(
         if last_report.elapsed() >= Duration::from_secs(5) {
             last_report = StdInstant::now();
             log(&format!(
-                "stats: tun_in={} tun_out={} v6_skipped={} tcp_in={} flows={} direct={} sfx={} sfrx={} sent={} recv={}",
+                "stats: tun_in={} tun_out={} v6_skipped={} v6_flows={} tcp_in={} flows={} direct={} sfx={} sfrx={} sent={} recv={}",
                 in_pkts,
                 out_pkts,
                 v6_skipped,
+                net.six_flows(),
                 tcp_in,
                 net.flows(),
                 net.directs(),
@@ -361,13 +422,25 @@ fn run_tun(
                 tx_bytes += n as u64;
                 let p = &buf[..n as usize];
                 let ver = p[0] >> 4;
+                let mut raw = false;
                 if ver == 6 {
-                    // The server's TUN is IPv4-only: IPv6 stays here.
-                    v6_skipped += 1;
+                    if local6.is_none() {
+                        // route.ipv6 at its default: IPv6 stays here.
+                        v6_skipped += 1;
+                    } else if net.input(p) {
+                        // Plain IPv6 TCP: the stack answers the app.
+                        tcp_in += 1;
+                    } else {
+                        // Extension headers, UDP, ICMPv6: to the exit's gateway.
+                        raw = true;
+                    }
                 } else if ver == 4 && p.len() >= 20 && p[9] == 6 {
                     tcp_in += 1;
                     net.input(p);
                 } else {
+                    raw = true;
+                }
+                if raw {
                     in_pkts += 1;
                     raw_tx_bytes += p.len() as u64;
                     if let Err(e) = tunnel.send_ip(p) {
@@ -471,6 +544,7 @@ fn run_tun(
         S_TUN_IN.store(in_pkts, Ordering::Relaxed);
         S_TUN_OUT.store(out_pkts, Ordering::Relaxed);
         S_V6.store(v6_skipped, Ordering::Relaxed);
+        S_SIX.store(net.six_flows(), Ordering::Relaxed);
         S_TCP_IN.store(tcp_in, Ordering::Relaxed);
         S_FLOWS.store(net.flows() as u64, Ordering::Relaxed);
         S_DIRECTS.store(net.directs(), Ordering::Relaxed);
@@ -531,6 +605,7 @@ mod jni_api {
         sni: JString,
         split: JString,
         tun_addr: JString,
+        domestic: JString,
     ) -> jlong {
         let server: String = env
             .get_string(&server)
@@ -549,10 +624,16 @@ mod jni_api {
             .get_string(&tun_addr)
             .map(|s| s.into())
             .unwrap_or_default();
+        let domestic: String = env
+            .get_string(&domestic)
+            .map(|s| s.into())
+            .unwrap_or_else(|_| "cn".to_string());
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
         let join = std::thread::spawn(move || {
-            run_tun(fd, &server, &password, &sni, &split, &tun_addr, st)
+            run_tun(
+                fd, &server, &password, &sni, &split, &tun_addr, &domestic, st,
+            )
         });
         let h = Box::new(Session {
             stop,
@@ -595,6 +676,51 @@ mod jni_api {
             tsubasa_core::chnroute::cidrs()
         );
         match env.new_string(json) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    /// `{"cc":"cn","count":5515}` for the split page's home-country line.
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeDomesticInfo(
+        mut env: JNIEnv,
+        _class: JClass,
+        cc: JString,
+    ) -> jni::sys::jstring {
+        let cc: String = env.get_string(&cc).map(|s| s.into()).unwrap_or_default();
+        let cc = cc.trim().to_ascii_lowercase();
+        let json = match tsubasa_core::countries::normalize(&cc) {
+            Some(code) => format!(
+                "{{\"cc\":\"{}\",\"count\":{}}}",
+                code,
+                tsubasa_core::countries::count(&code)
+            ),
+            None => format!("{{\"cc\":\"{}\",\"count\":0}}", json_escape(&cc)),
+        };
+        match env.new_string(json) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    /// Every country code the registries table has, for the picker.
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeCountries(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jstring {
+        let mut out = String::from("[");
+        for (i, c) in tsubasa_core::countries::codes().iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push('"');
+            out.push_str(c);
+            out.push('"');
+        }
+        out.push(']');
+        match env.new_string(out) {
             Ok(s) => s.into_raw(),
             Err(_) => std::ptr::null_mut(),
         }
@@ -651,5 +777,34 @@ mod jni_api {
         if let Some(j) = h.join.take() {
             let _ = j.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tun_addr_splits_v4_and_v6() {
+        assert_eq!(tun_local(""), [10, 9, 0, 2]);
+        assert_eq!(tun_local("10.9.2.2/24,fd09::2/64"), [10, 9, 2, 2]);
+        assert_eq!(tun_local("fd09::2/64,10.9.2.3/24"), [10, 9, 2, 3]);
+        assert_eq!(tun_local6("10.9.2.2/24"), None);
+        let mut want = [0u8; 16];
+        want[0] = 0xfd;
+        want[1] = 0x09;
+        want[15] = 2;
+        assert_eq!(tun_local6("10.9.2.2/24,fd09::2/64"), Some(want));
+        assert_eq!(tun_local6("10.9.2.2/24,not-an-ip"), None);
+    }
+
+    #[test]
+    fn domestic_only_known_countries() {
+        assert_eq!(route_domestic("CN"), Some(*b"cn"));
+        assert_eq!(route_domestic(" jp "), Some(*b"jp"));
+        assert_eq!(route_domestic(""), None);
+        assert_eq!(route_domestic("none"), None);
+        assert_eq!(route_domestic("zz"), None);
+        assert_eq!(route_domestic("cnn"), None);
     }
 }

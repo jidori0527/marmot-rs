@@ -1,4 +1,4 @@
-# 功能对照：trial 2.9.12 → yamabiko-rs 0.2.0
+# 功能对照：trial 2.9.12 → yamabiko-rs 0.2.4
 
 对照基准是 trial（`mobile/trial`，Flutter + Go 内核）的页面与设置项。状态：
 
@@ -28,7 +28,7 @@
 
 | 功能 | 状态 | 备注 |
 |---|---|---|
-| 本次会话：字节（TUN 入/出）、实时速度折线、去向构成（STREAM / 裸 IP DATA / TUN 包 / TCP 流 / IPv6 跳过） | ✅ | `traffic_page.dart`（trial 没有这一页，是 Rust 版的会话视图） |
+| 本次会话：字节（TUN 入/出）、实时速度折线、去向构成（STREAM / 裸 IP DATA / TUN 包 / TCP 流 / IPv6 拦截） | ✅ | `traffic_page.dart`（trial 没有这一页，是 Rust 版的会话视图） |
 | 今日 / 近 7 天 / 近 30 天 账本、流量分布（代理/直连）、时段分布、按天 | ❌ | 核心没有流量账本 / 直连分类 |
 | 域名排行 / 应用排行 / 直连候选 / 直连节省 | ❌ | 同上；也没有按域名的流量统计 |
 
@@ -36,10 +36,10 @@
 
 | 功能 | 状态 | 备注 |
 |---|---|---|
-| 规则模式 / 全局模式出站 | ⚠️ | v0.2.2 起规则模式 = 国内 IPv4（chnroute）直连、其余走隧道（Rust `direct.rs` 本机直拨 `TcpStream`，`netstack` 按流选流/直拨）；全局模式 = 全部走隧道。切换需重连（自动）。域名规则 / DNS 判定未做 |
+| 规则模式 / 全局模式出站 | ⚠️ | v0.2.4 起规则模式 = 家乡国家（`route.domestic`，默认 cn）登记网段直连：`countries.rs`（上游 300.04 的登记表：239 国 / 180,509 条网段，二分查找）+ `direct.rs` 本机直拨 `TcpStream`，`netstack` 按流选流/直拨；全局模式 = 全部走隧道。IPv6 只分 拦截 / 经隧道（`route.ipv6`）。切换自动重连。域名规则 / DNS 判定 / DoH / 探测未做 |
 | 域名规则（后缀/精确/关键词 → 直连/隧道/拦截） | ❌ | |
 | 通道路由（通道→节点）、新建/删除通道 | ❌ | |
-| 规则包（7 个列表）与更新、国内网段（chnroute） | ⚠️ | chnroute 已内置（`tsubasa-core/src/chnroute.txt`，Loyalsoldier geoip cn，2026-12-17，4139 条，二分查找）；规则包未做 |
+| 规则包（7 个列表）与更新、国内网段 | ⚠️ | 国家登记表已内置（`tsubasa-core/src/countries.bin`，= 上游 300.04 的 `internal/countries`，239 国 180,509 条，含每国登记在 2000 年后的 /24 样本）；旧 `chnroute.txt`（4139 条）保留未用；按地址自动拉取的规则包 / IP-CIDR 规则未做 |
 | 最近判定 / 域名查询（查这个域名走哪条路） | ❌ | |
 | 实时连接列表 | ❌ | |
 | 按应用代理（不启用 / 仅选中 / 排除选中，搜索、清空） | ✅ | Kotlin VpnService `addAllowedApplication` / `addDisallowedApplication`；改动重连后生效 |
@@ -54,14 +54,14 @@
 | 添加菜单：导入链接 / 订阅链接 / 手动添加 | ✅ | |
 | 导入页（tsubasa:// 解析、剪贴板粘贴、备注、host:port 预填） | ⚠️ | v0.2.3：解析 `密钥@主机:端口`、`sni`、`hop`、`paths`、`transport`、`obfs`/`obfsPrefix`、`fec`、`tun`/`tunAddr`、`look`、`#名称`；toLink 反向写出（非默认值才写） |
 | 订阅页（直接或 base64 的 tsubasa:// 列表、替换上次订阅节点、保留手添节点） | ✅ | 已用线上链接实测 |
-| 节点编辑（tunAddr / mtu / obfs / obfsPrefix / paths / transport / hop / hopInterval / fec / sni / look） | ⚠️ | v0.2.3：恢复折叠「高级网络选项」—— 握手伪装（关闭/Chrome）/ 伪装协议（QUIC/TLS/关闭，look 关时）/ 传输策略（自动/UDP/TCP）/ 多路径并发 1..8 / 端口跳跃 / TLS 域名 (SNI) / 内网地址。核心生效：SNI、端口跳跃（每次连接在范围里随机选端口）、内网地址（VpnService addAddress + netstack 本地地址，nativeStart 新参）；look / obfs / transport / paths / fec 随节点保存。mtu / hopInterval 仍无界面 |
+| 节点编辑（tunAddr / mtu / obfs / obfsPrefix / paths / transport / hop / hopInterval / fec / sni / look） | ⚠️ | v0.2.3：恢复折叠「高级网络选项」—— 握手伪装（关闭/Chrome）/ 伪装协议（QUIC/TLS/关闭，look 关时）/ 传输策略（自动/UDP/TCP）/ 多路径并发 1..8 / 端口跳跃 / TLS 域名 (SNI) / 内网地址。核心生效：SNI、端口跳跃（每次连接在范围里随机选端口）、内网地址（VpnService addAddress + netstack 本地地址，nativeStart 新参；v0.2.4 起可逗号叠 IPv6 如 `10.9.2.2/24,fd09::2/64` 并加 `::/0` 路由）；look / obfs / transport / paths / fec 随节点保存。mtu / hopInterval 仍无界面 |
 
 ## 设置 / 诊断 / 设计
 
 | 功能 | 状态 | 备注 |
 |---|---|---|
 | 外观与主题（自动/浅色/深色、7 调色板横排） | ✅ | |
-| 分流规则入口 | ⚠️ | 设置 → 分流 → `split_page.dart`：出站模式、国内直连（网段日期/条数、本次直连条数、直连流量）；域名规则/通道/连接列表未做 |
+| 分流规则入口 | ⚠️ | 设置 → 分流 → `split_page.dart`：出站模式、家乡国家（点开 `country_page.dart`，239 国 + 不设 + 中/代码搜索，显示该国网段数）、IPv6（拦截 / 经隧道）、直连统计（网段数、本次直连、直连流量）；域名规则/通道/连接列表未做 |
 | 分应用代理入口 | ✅ | |
 | 流量 · IP 归属查询（ip-api.com） | ❌ | 未做 |
 | 运行诊断 · 诊断日志（核心环形日志、刷新、等宽可选文本） | ✅ | Rust 侧 400 行环形缓冲，JNI `nativeLogs` |
@@ -72,12 +72,30 @@
 ## 核心缺项（挡住上面 ❌ 的能力）
 
 - 多路径（PORTS / 端口跳跃 / pathSet / 轨道评估）—— M1 未做
-- 分流（chnroute 国内网段、域名规则、探测、通道、规则包、拦截）
+- 分流（域名规则 desk / DNS 与 SNI 嗅探、DoH 解析、探测、通道、规则包、IP-CIDR 规则、拦截）
 - 流量账本（按天/小时/域名/应用统计、直连/代理分类）
 - 逐跳丢包（hops）与 delivered 包计数
-- IPv6（仍跳过，与服务端 IPv4-only TUN 一致）
 - 节点热切换（不断线切换节点）
 - 应用内更新下载/安装
+
+## 0.2.4 新增（同步上游 300.04 / 300.05 到 Rust 重写）
+
+- `tsubasa-core/src/countries.rs` + `countries.bin`：上游 `internal/countries` 的同一张登记表（239 国、180,509 条网段，按地址排序且互不重叠，二分查找；`cn` 5515 条、`jp` 3207 条、`us` 30265 条）。单测覆盖总数/`cn` 网段/样本/包含判断
+- `route.domestic`：`RouteCfg { rule_mode, domestic: Option<[u8;2]> }`；规则模式下国家登记网段内的 IPv4 目标直连（`direct.rs` 本机拨出），其余走流层；`domestic = none` 等价全部走隧道；IPv6 永不直连
+- JNI/通道：`nativeStart` 增 `domestic` 参数；`nativeCountries()`（全部代码）、`nativeDomesticInfo(cc)`（`{cc,count}`）；Dart `AppState.domestic / domesticCount / countryCodes`，`setDomestic` 存盘 + 已连接时重启
+- UI：分流页新增「家乡国家」卡（点开 `country_page.dart`：不设 + 239 国，国旗/中文名/代码，搜索中英文与代码）与「IPv6」分段（拦截 / 经隧道）；仪表盘出站模式说明与设置页副标题同步改为「<国家>登记网段直连」；节点编辑「内网地址」支持逗号叠 IPv6 并通过校验（`Uri.parseIPv6Address`）
+- IPv6 经隧道（route.ipv6 = tunnel）：smoltcp 开 `proto-ipv6`，`NetStack::new(local, local6)` 配 `fd09::2/64` + `add_default_ipv6_route`；`input()` 分 v4/v6（v6 仅普通 TCP 头 40 字节→流层，`[addr]:port` 目标串；扩展头/UDP/ICMPv6 走裸 DATA）；stats 增 `six_flows`，日志 `v6_flows=`
+- 客户端接线：Dart 在 ipv6Mode=tunnel 且节点内网地址无 IPv6 时自动补 `fd09::2/64`（空则 `10.9.0.2/24,fd09::2/64`）→ Kotlin 逗号解析逐条 `addAddress`，有 IPv6 时 `addRoute("::", 0)`；block 模式不传 v6（现状 IPv6 拦截）
+- 新节点（`-tun-addr 10.9.2.1/24,fd09::1/64`：tsubasa 300.05 网关同时做 `NAT fd09::/64`；主机有 IPv6 出口
+- 节点脚本（`yamabiko-node-install`）：跳跃开启时 `-listen :PORT-PORT+7`（tsubasa 端口范围），`tsubasa-net.sh` 用 nft 把跳跃 dport 分散到该范围（无 nft 时退回 iptables 到首端口）；`--tun-addr` 接受 IPv6 后缀（校验取逗号前 IPv4）；卸载同时删 nft 表 `tsubasa_hop`
+- 实测（MuMu，新节点 300.05 + 端口范围 15300–15307）：
+  - 规则模式 cn：日志 `route: 规则模式（cn 登记网段直连 5515 条，其余经隧道）`，百度+example 载入，`direct=7 flows=11 sfx=110 sfrx=105`
+  - 分流页→家乡国家搜索「jp」选日本：自动重连，`route: 规则模式（jp 登记网段直连 3207 条…）`
+  - IPv6 经隧道：`tun addr: 10.9.2.2 + fd09::2`，`ipv6.google.com` 载入（页面显示法国区域），`v6_flows=8`、`six_flows` 增长、`v6_skipped=0`
+  - IPv6 拦截：切回后 `tun addr: 10.9.2.2`，`v6_skipped` 增长、`v6_flows=0`，`ipv6.google.com` → `ERR_NAME_NOT_RESOLVED`
+  - 静态：`cargo test -p tsubasa-core` 22 通过（含 v6 SYN/SYN-ACK、无 v6 地址拒绝、countries 3 个）；`cargo test -p yamabiko-android` 2 通过（tun addr 拆分、domestic 校验）
+  - 节点：CLI 经 15300 / 15303 / 15555 / 15999 均 `HTTP/1.1 200 OK`（端口范围 + nft 跳跃）
+- 仍未做：域名规则 desk（DNS/SNI 嗅探）、DoH 解析、探测（names.probe）、按地址拉取的规则包与 IP-CIDR 路由、多路径核心、-client-to-client 等
 
 ## 0.2.3 新增
 

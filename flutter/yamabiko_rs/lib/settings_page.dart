@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'app_state.dart';
 import 'design_page.dart';
+import 'geo.dart';
 import 'logs_page.dart';
 import 'per_app_page.dart';
 import 'split_page.dart';
@@ -154,7 +155,9 @@ class _SettingsPageState extends State<SettingsPage> {
                               title: '分流',
                               subtitle: s.split == SplitMode.global
                                   ? '全局模式 · 全部经隧道'
-                                  : '规则模式 · 国内 IP 直连',
+                                  : (s.domestic == 'none'
+                                        ? '规则模式 · 未设家乡国家'
+                                        : '规则模式 · ${countryNameZh(s.domestic)}登记网段直连'),
                               onTap: () => _push(const SplitPage()),
                             ),
                             _Entry(
