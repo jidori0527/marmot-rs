@@ -6,6 +6,7 @@ pub mod crypto;
 pub mod frame;
 pub mod hybrid;
 pub mod mimic;
+pub mod netstack;
 pub mod stream;
 pub mod tunnel;
 

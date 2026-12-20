@@ -36,6 +36,10 @@ fn log(msg: &str) {
 }
 
 fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicBool>) {
+    use std::time::Instant as StdInstant;
+    use tsubasa_core::netstack::NetStack;
+    use tsubasa_core::stream::{Config as StreamConfig, Conn};
+
     let psk = tsubasa_core::crypto::derive_psk(password.as_bytes());
     let sock = match UdpSocket::bind("0.0.0.0:0") {
         Ok(s) => s,
@@ -61,22 +65,54 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
         tunnel.session.caps()
     ));
     let sock_fd = tunnel.raw_fd();
+
+    // The stream layer: TCP connections end in smoltcp and ride as streams;
+    // everything else is carried as plain IP packets in DATA frames.
+    let mut conn = Conn::new(StreamConfig {
+        client: true,
+        max_packet: 1150,
+        tail_repair: true,
+        keepalive: Some(Duration::from_secs(5)),
+        ..StreamConfig::default()
+    });
+    let token: u32 = {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+            | 0xa500_0000
+    };
+    let mut net = NetStack::new([10, 9, 0, 2]);
+
     let mut buf = [0u8; 4096];
-    let mut last_report = std::time::Instant::now();
+    let mut last_report = StdInstant::now();
     let mut in_pkts = 0u64;
     let mut out_pkts = 0u64;
     let mut v6_skipped = 0u64;
+    let mut tcp_in = 0u64;
+    let mut sfx = 0u64;
+    let mut sfrx = 0u64;
     loop {
         if last_report.elapsed() >= Duration::from_secs(5) {
-            last_report = std::time::Instant::now();
+            last_report = StdInstant::now();
             log(&format!(
-                "stats: tun_in={} tun_out={} v6_skipped={} sent={} recv={}",
-                in_pkts, out_pkts, v6_skipped, tunnel.sent, tunnel.recv
+                "stats: tun_in={} tun_out={} v6_skipped={} tcp_in={} flows={} sfx={} sfrx={} sent={} recv={}",
+                in_pkts,
+                out_pkts,
+                v6_skipped,
+                tcp_in,
+                net.flows(),
+                sfx,
+                sfrx,
+                tunnel.sent,
+                tunnel.recv
             ));
         }
         if stop.load(Ordering::Relaxed) {
             break;
         }
+        let wait_ms = if net.flows() > 0 { 10 } else { 50 };
         let mut fds = [
             libc::pollfd {
                 fd,
@@ -89,7 +125,7 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
                 revents: 0,
             },
         ];
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, 50) };
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, wait_ms) };
         if rc < 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                 continue;
@@ -100,10 +136,13 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
             let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
             if n > 0 {
                 let p = &buf[..n as usize];
-                // The server's TUN is IPv4-only: IPv6 (neighbour discovery and
-                // the like) stays here rather than becoming DATA.
-                if p[0] >> 4 == 6 {
+                let ver = p[0] >> 4;
+                if ver == 6 {
+                    // The server's TUN is IPv4-only: IPv6 stays here.
                     v6_skipped += 1;
+                } else if ver == 4 && p.len() >= 20 && p[9] == 6 {
+                    tcp_in += 1;
+                    net.input(p);
                 } else {
                     in_pkts += 1;
                     if let Err(e) = tunnel.send_ip(p) {
@@ -114,8 +153,52 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
                 break; // the TUN is gone
             }
         }
+
+        // smoltcp: answer the app, take what it wrote, hand it to the streams.
+        let now = StdInstant::now();
+        for ip in net.poll(now, &mut conn) {
+            out_pkts += 1;
+            unsafe {
+                let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
+            }
+        }
+
+        // Stream layer turn: timers, sends, and the wire.
+        let now = StdInstant::now();
+        conn.on_timers(now);
+        conn.send_all(now);
+        for p in conn.take_out() {
+            sfx += 1;
+            if let Err(e) = tunnel.send_stream(token, &p) {
+                log(&format!("send_stream: {e}"));
+            }
+        }
+
         if fds[1].revents & libc::POLLIN != 0 {
-            for ip in tunnel.poll_ip(Duration::from_millis(1)) {
+            let (ips, streams) = tunnel.poll_mixed(Duration::from_millis(1));
+            for ip in ips {
+                out_pkts += 1;
+                unsafe {
+                    let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
+                }
+            }
+            for (t, data) in streams {
+                if t == token {
+                    sfrx += 1;
+                    conn.receive(&data, StdInstant::now());
+                }
+            }
+            // Same turn: flush whatever the streams just freed up.
+            let now = StdInstant::now();
+            conn.on_timers(now);
+            conn.send_all(now);
+            for p in conn.take_out() {
+                sfx += 1;
+                if let Err(e) = tunnel.send_stream(token, &p) {
+                    log(&format!("send_stream: {e}"));
+                }
+            }
+            for ip in net.poll(now, &mut conn) {
                 out_pkts += 1;
                 unsafe {
                     let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());

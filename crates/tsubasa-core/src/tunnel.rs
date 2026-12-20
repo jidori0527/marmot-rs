@@ -107,6 +107,22 @@ impl Tunnel {
         self.sock.as_raw_fd()
     }
 
+    /// Seal one STREAM-channel packet (`build_stream`, type 0x0f) and send it.
+    pub fn send_stream(&mut self, token: u32, pkt: &[u8]) -> io::Result<()> {
+        let f = frame::build_stream(token, pkt, 0)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{e:?}")))?;
+        let mut wire = self
+            .session
+            .seal(&f)
+            .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("{e:?}")))?;
+        if let Some(s) = &self.shaper {
+            wire = s.wrap(&wire);
+        }
+        self.sock.send(&wire)?;
+        self.last_out = Instant::now();
+        Ok(())
+    }
+
     /// Send a bare KEEPALIVE under the session (sealed and shaped like DATA).
     pub fn keepalive(&mut self) {
         if let Ok(k) = self.session.seal(&frame::build_keepalive(0)) {
@@ -130,16 +146,23 @@ impl Tunnel {
     /// Wait up to `wait` for the next wire datagram; return the IP packets it
     /// carried (a DATA frame, or a FEC source datagram wrapping one).
     pub fn poll_ip(&mut self, wait: Duration) -> Vec<Vec<u8>> {
-        let mut out = Vec::new();
+        self.poll_mixed(wait).0
+    }
+
+    /// Like `poll_ip`, and also the STREAM-channel packets (`0x0f`) that
+    /// arrived: (token, stream-layer packet) for the `stream::Conn`.
+    pub fn poll_mixed(&mut self, wait: Duration) -> (Vec<Vec<u8>>, Vec<(u32, Vec<u8>)>) {
+        let mut ips = Vec::new();
+        let mut streams = Vec::new();
         let mut buf = [0u8; 4096];
         self.sock.set_read_timeout(Some(wait)).ok();
         match self.sock.recv(&mut buf) {
             Ok(n) => {
-                self.handle_wire(&buf[..n], &mut out);
+                self.handle_wire(&buf[..n], &mut ips, &mut streams);
                 // Drain whatever else is ready right now.
                 while self.sock.set_nonblocking(true).is_ok() {
                     match self.sock.recv(&mut buf) {
-                        Ok(m) => self.handle_wire(&buf[..m], &mut out),
+                        Ok(m) => self.handle_wire(&buf[..m], &mut ips, &mut streams),
                         Err(_) => break,
                     }
                 }
@@ -147,10 +170,10 @@ impl Tunnel {
             }
             Err(_) => {}
         }
-        out
+        (ips, streams)
     }
 
-    fn handle_wire(&mut self, wire: &[u8], out: &mut Vec<Vec<u8>>) {
+    fn handle_wire(&mut self, wire: &[u8], ips: &mut Vec<Vec<u8>>, streams: &mut Vec<(u32, Vec<u8>)>) {
         let pkt: Vec<u8> = match &self.shaper {
             Some(s) => match s.unwrap(wire) {
                 Some(v) => v,
@@ -162,23 +185,29 @@ impl Tunnel {
             return;
         };
         if let Ok(f) = Frame::parse(&pt) {
-            self.handle_frame(f, out);
+            self.handle_frame(f, ips, streams, 0);
         }
     }
 
-    fn handle_frame(&mut self, f: Frame, out: &mut Vec<Vec<u8>>) {
+    fn handle_frame(
+        &mut self,
+        f: Frame,
+        out: &mut Vec<Vec<u8>>,
+        streams: &mut Vec<(u32, Vec<u8>)>,
+        depth: u8,
+    ) {
         match f {
             Frame::Data { data, .. } => {
                 self.recv += 1;
                 out.push(data);
             }
-            Frame::FecData { inner, .. } => {
+            Frame::FecData { inner, .. } if depth < 2 => {
                 if let Ok(f) = Frame::parse(&inner) {
-                    if let Frame::Data { data, .. } = f {
-                        self.recv += 1;
-                        out.push(data);
-                    }
+                    self.handle_frame(f, out, streams, depth + 1);
                 }
+            }
+            Frame::Stream { token, data } => {
+                streams.push((token, data));
             }
             Frame::Keepalive { .. } => {
                 // answer with a bare keepalive so the far end keeps the session alive

@@ -1,0 +1,346 @@
+//! Userspace TCP for the client's TUN: the app's TCP connections end here in
+//! smoltcp and go out as tsubasa streams (`stream::Conn`), the exit opening
+//! its own connection to the destination. Mirrors what yamabiko's Go client
+//! does with its netstack engine (`streamRouter`).
+//!
+//! Everything that is not IPv4 TCP (UDP, ICMP, IPv6) stays with the caller,
+//! which carries it in the tunnel as a plain packet.
+
+use std::collections::VecDeque;
+use std::time::Instant as StdInstant;
+
+use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
+use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
+use smoltcp::socket::tcp::{self, State as TcpState};
+use smoltcp::time::Instant as SmolInstant;
+use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint, Ipv4Address};
+
+use crate::stream::Conn;
+
+const MTU: usize = 1500;
+const SOCK_BUF: usize = 64 * 1024;
+const MAX_FLOWS: usize = 256;
+
+struct TunDev {
+    rx: VecDeque<Vec<u8>>,
+    tx: Vec<Vec<u8>>,
+}
+
+struct RxTok {
+    buf: Vec<u8>,
+}
+
+impl RxToken for RxTok {
+    fn consume<R, F>(self, f: F) -> R
+    where
+        F: FnOnce(&[u8]) -> R,
+    {
+        f(&self.buf)
+    }
+}
+
+struct TxTok<'a> {
+    out: &'a mut Vec<Vec<u8>>,
+}
+
+impl<'a> TxToken for TxTok<'a> {
+    fn consume<R, F>(self, len: usize, f: F) -> R
+    where
+        F: FnOnce(&mut [u8]) -> R,
+    {
+        let mut buf = vec![0u8; len];
+        let r = f(&mut buf);
+        self.out.push(buf);
+        r
+    }
+}
+
+impl Device for TunDev {
+    type RxToken<'a> = RxTok;
+    type TxToken<'a> = TxTok<'a>;
+
+    fn capabilities(&self) -> DeviceCapabilities {
+        let mut caps = DeviceCapabilities::default();
+        caps.medium = Medium::Ip;
+        caps.max_transmission_unit = MTU;
+        caps
+    }
+
+    fn receive(&mut self, _t: SmolInstant) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
+        let pkt = self.rx.pop_front()?;
+        Some((
+            RxTok { buf: pkt },
+            TxTok {
+                out: &mut self.tx,
+            },
+        ))
+    }
+
+    fn transmit(&mut self, _t: SmolInstant) -> Option<Self::TxToken<'_>> {
+        Some(TxTok {
+            out: &mut self.tx,
+        })
+    }
+}
+
+struct Flow {
+    handle: SocketHandle,
+    /// The tsubasa stream (0 until opened).
+    stream: u64,
+    target: String,
+    lport: u16,
+    remote: Ipv4Address,
+    rport: u16,
+    /// Bytes taken from the socket, waiting for room in the stream.
+    to_conn: Vec<u8>,
+    /// Bytes read from the stream, waiting for room in the socket.
+    to_app: Vec<u8>,
+    app_fin: bool,
+    far_fin: bool,
+}
+
+pub struct NetStack {
+    iface: Interface,
+    dev: TunDev,
+    sockets: SocketSet<'static>,
+    t0: StdInstant,
+    flows: Vec<Flow>,
+}
+
+impl NetStack {
+    pub fn new(local: [u8; 4]) -> NetStack {
+        let mut dev = TunDev {
+            rx: VecDeque::new(),
+            tx: Vec::new(),
+        };
+        let mut config = Config::new(HardwareAddress::Ip);
+        config.random_seed = 0x9e37_79b9_7f4a_7c15;
+        let mut iface = Interface::new(config, &mut dev, SmolInstant::from_millis(0));
+        let ip = Ipv4Address::new(local[0], local[1], local[2], local[3]);
+        iface.update_ip_addrs(|addrs| {
+            let _ = addrs.push(IpCidr::new(IpAddress::Ipv4(ip), 24));
+        });
+        // AnyIP: a route whose gateway is our own address makes the stack
+        // answer for whatever destination the app dialled.
+        let _ = iface.routes_mut().add_default_ipv4_route(ip);
+        iface.set_any_ip(true);
+        NetStack {
+            iface,
+            dev,
+            sockets: SocketSet::new(vec![]),
+            t0: StdInstant::now(),
+            flows: Vec::new(),
+        }
+    }
+
+    /// Feed one packet read from the TUN. Only IPv4 TCP is taken; the caller
+    /// keeps everything else.
+    pub fn input(&mut self, pkt: &[u8]) {
+        if pkt.len() < 40 || pkt[0] >> 4 != 4 || pkt[9] != 6 {
+            return;
+        }
+        let ihl = ((pkt[0] & 0x0f) as usize) * 4;
+        if ihl < 20 || pkt.len() < ihl + 20 {
+            return;
+        }
+        let tcp = &pkt[ihl..];
+        let lport = u16::from_be_bytes([tcp[0], tcp[1]]);
+        let rport = u16::from_be_bytes([tcp[2], tcp[3]]);
+        let flags = tcp[13];
+        let remote = Ipv4Address::new(pkt[16], pkt[17], pkt[18], pkt[19]);
+        let known = self
+            .flows
+            .iter()
+            .any(|f| f.lport == lport && f.remote == remote && f.rport == rport);
+        if flags & 0x02 != 0 && flags & 0x10 == 0 && !known {
+            if self.flows.len() >= MAX_FLOWS {
+                return; // smoltcp will answer with a RST
+            }
+            let rx = tcp::SocketBuffer::new(vec![0u8; SOCK_BUF]);
+            let tx = tcp::SocketBuffer::new(vec![0u8; SOCK_BUF]);
+            let mut sock = tcp::Socket::new(rx, tx);
+            // The socket is the destination end: its local endpoint is what
+            // the app dialled (the remote address and port), not the app's.
+            if sock
+                .listen(IpListenEndpoint {
+                    addr: Some(IpAddress::Ipv4(remote)),
+                    port: rport,
+                })
+                .is_ok()
+            {
+                let handle = self.sockets.add(sock);
+                self.flows.push(Flow {
+                    handle,
+                    stream: 0,
+                    target: format!("{remote}:{rport}"),
+                    lport,
+                    remote,
+                    rport,
+                    to_conn: Vec::new(),
+                    to_app: Vec::new(),
+                    app_fin: false,
+                    far_fin: false,
+                });
+            }
+        }
+        self.dev.rx.push_back(pkt.to_vec());
+    }
+
+    /// Run the stack and the stream relay. Returns IPv4 packets for the TUN.
+    pub fn poll(&mut self, now: StdInstant, conn: &mut Conn) -> Vec<Vec<u8>> {
+        let ts = SmolInstant::from_millis(now.duration_since(self.t0).as_millis() as i64);
+        for _ in 0..8 {
+            if self.iface.poll(ts, &mut self.dev, &mut self.sockets)
+                == smoltcp::iface::PollResult::None
+            {
+                break;
+            }
+        }
+        let sockets = &mut self.sockets;
+        let flows = &mut self.flows;
+        let mut dead: Vec<usize> = Vec::new();
+        for (i, f) in flows.iter_mut().enumerate() {
+            let sock = sockets.get_mut::<tcp::Socket>(f.handle);
+            let st = sock.state();
+            if f.stream == 0 && st != TcpState::Listen && st != TcpState::Closed {
+                f.stream = conn.open(&f.target);
+            }
+            if conn.is_closed() {
+                sock.abort();
+            }
+            // App -> stream.
+            if sock.may_recv() {
+                let _ = sock.recv(|buf| {
+                    f.to_conn.extend_from_slice(buf);
+                    (buf.len(), ())
+                });
+            }
+            if f.stream != 0 && !f.to_conn.is_empty() {
+                let n = conn.write(f.stream, &f.to_conn, false);
+                f.to_conn.drain(..n);
+            }
+            // App's FIN -> the stream's write side.
+            if f.stream != 0
+                && !f.app_fin
+                && f.to_conn.is_empty()
+                && matches!(
+                    st,
+                    TcpState::CloseWait | TcpState::Closing | TcpState::LastAck | TcpState::TimeWait
+                )
+            {
+                conn.write_close(f.stream);
+                f.app_fin = true;
+            }
+            // Stream -> app.
+            if f.stream != 0 {
+                while let Some(d) = conn.read(f.stream) {
+                    f.to_app.extend_from_slice(&d);
+                }
+            }
+            if !f.to_app.is_empty() && sock.can_send() {
+                if let Ok(n) = sock.send_slice(&f.to_app) {
+                    f.to_app.drain(..n);
+                }
+            }
+            // The far end's FIN -> FIN to the app once everything went.
+            if f.stream != 0 && !f.far_fin && conn.fin_recv(f.stream) && f.to_app.is_empty() {
+                sock.close();
+                f.far_fin = true;
+            }
+            if st == TcpState::Closed {
+                if f.stream != 0 && !conn.is_closed() {
+                    conn.close_stream(f.stream);
+                }
+                dead.push(i);
+            }
+        }
+        for &i in dead.iter().rev() {
+            let f = self.flows.remove(i);
+            self.sockets.remove(f.handle);
+        }
+        std::mem::take(&mut self.dev.tx)
+    }
+
+    pub fn flows(&self) -> usize {
+        self.flows.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checksum16(parts: &[&[u8]]) -> u16 {
+        let mut buf: Vec<u8> = Vec::new();
+        for p in parts {
+            buf.extend_from_slice(p);
+        }
+        let mut sum: u32 = 0;
+        let mut i = 0;
+        while i + 1 < buf.len() {
+            sum += u16::from_be_bytes([buf[i], buf[i + 1]]) as u32;
+            i += 2;
+        }
+        if i < buf.len() {
+            sum += (buf[i] as u32) << 8;
+        }
+        while sum >> 16 != 0 {
+            sum = (sum & 0xffff) + (sum >> 16);
+        }
+        !(sum as u16)
+    }
+
+    fn build_syn(sport: u16, dst: [u8; 4], dport: u16, seq: u32) -> Vec<u8> {
+        let src = [10u8, 9, 0, 2];
+        let mut tcp = vec![0u8; 20];
+        tcp[0..2].copy_from_slice(&sport.to_be_bytes());
+        tcp[2..4].copy_from_slice(&dport.to_be_bytes());
+        tcp[4..8].copy_from_slice(&seq.to_be_bytes());
+        tcp[12] = 5 << 4;
+        tcp[13] = 0x02; // SYN
+        tcp[14..16].copy_from_slice(&65535u16.to_be_bytes());
+        let mut pseudo = Vec::new();
+        pseudo.extend_from_slice(&src);
+        pseudo.extend_from_slice(&dst);
+        pseudo.push(0);
+        pseudo.push(6);
+        pseudo.extend_from_slice(&20u16.to_be_bytes());
+        let c = checksum16(&[&pseudo, &tcp]);
+        tcp[16..18].copy_from_slice(&c.to_be_bytes());
+        let mut ip = vec![0u8; 20];
+        ip[0] = 0x45;
+        ip[2..4].copy_from_slice(&40u16.to_be_bytes());
+        ip[4..6].copy_from_slice(&[0x12, 0x34]);
+        ip[6..8].copy_from_slice(&0x4000u16.to_be_bytes());
+        ip[8] = 64;
+        ip[9] = 6;
+        ip[12..16].copy_from_slice(&src);
+        ip[16..20].copy_from_slice(&dst);
+        let ic = checksum16(&[&ip]);
+        ip[10..12].copy_from_slice(&ic.to_be_bytes());
+        ip.extend_from_slice(&tcp);
+        ip
+    }
+
+    #[test]
+    fn syn_gets_synack_from_the_destination() {
+        let mut net = NetStack::new([10, 9, 0, 2]);
+        let mut conn = Conn::new(crate::stream::Config {
+            client: true,
+            ..Default::default()
+        });
+        net.input(&build_syn(40000, [1, 1, 1, 1], 80, 0x1000));
+        let out = net.poll(std::time::Instant::now(), &mut conn);
+        assert_eq!(net.flows(), 1);
+        assert_eq!(out.len(), 1, "one SYN-ACK");
+        let pkt = &out[0];
+        assert_eq!(pkt[0] >> 4, 4);
+        assert_eq!(pkt[9], 6);
+        assert_eq!(&pkt[12..16], &[1, 1, 1, 1]);
+        assert_eq!(&pkt[16..20], &[10, 9, 0, 2]);
+        let tcp = &pkt[20..];
+        assert_eq!(u16::from_be_bytes([tcp[0], tcp[1]]), 80);
+        assert_eq!(u16::from_be_bytes([tcp[2], tcp[3]]), 40000);
+        assert_eq!(tcp[13] & 0x12, 0x12, "SYN|ACK");
+    }
+}
