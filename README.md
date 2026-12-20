@@ -9,8 +9,10 @@
 | 仪表盘 | 流量 |
 |---|---|
 | ![仪表盘](docs/screens/dashboard.png) | ![流量](docs/screens/traffic.png) |
-| **节点** | **设计参数** |
-| ![节点](docs/screens/nodes.png) | ![设计参数](docs/screens/design.png) |
+| **节点** | **设置** |
+| ![节点](docs/screens/nodes.png) | ![设置](docs/screens/settings.png) |
+| **设计参数** | |
+| ![设计参数](docs/screens/design.png) | |
 
 （README 截图里的节点地址已打码。）
 
