@@ -15,6 +15,7 @@ class MainActivity : FlutterActivity() {
     private var pendingSni = "www.cloudflare.com"
     private var pendingPerAppMode = "off"
     private var pendingPerApp: ArrayList<String> = arrayListOf()
+    private var pendingSplit = "rule"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -27,6 +28,7 @@ class MainActivity : FlutterActivity() {
                         val sni = call.argument<String>("sni") ?: "www.cloudflare.com"
                         val perAppMode = call.argument<String>("perAppMode") ?: "off"
                         val perApp = ArrayList(call.argument<List<String>>("perApp") ?: emptyList())
+                        val split = call.argument<String>("split") ?: "rule"
                         if (server.isEmpty() || password.isEmpty()) {
                             result.error("config", "server and password are required", null)
                             return@setMethodCallHandler
@@ -39,9 +41,10 @@ class MainActivity : FlutterActivity() {
                             pendingSni = sni
                             pendingPerAppMode = perAppMode
                             pendingPerApp = perApp
+                            pendingSplit = split
                             startActivityForResult(prepare, REQ_VPN)
                         } else {
-                            result.success(startTunnel(server, password, sni, perAppMode, perApp))
+                            result.success(startTunnel(server, password, sni, perAppMode, perApp, split))
                         }
                     }
                     "stopVpn" -> {
@@ -54,6 +57,7 @@ class MainActivity : FlutterActivity() {
                     "vpnActive" -> result.success(YamabikoRustVpnService.isUp)
                     "stats" -> result.success(RustTunnel.nativeStats())
                     "logs" -> result.success(RustTunnel.nativeLogs() ?: "")
+                    "chnrouteInfo" -> result.success(RustTunnel.nativeChnrouteInfo() ?: "")
                     "fetch" -> {
                         val addr = call.argument<String>("addr") ?: ""
                         val request = call.argument<String>("request") ?: ""
@@ -117,7 +121,8 @@ class MainActivity : FlutterActivity() {
         password: String,
         sni: String,
         perAppMode: String = "off",
-        perApp: List<String> = emptyList()
+        perApp: List<String> = emptyList(),
+        split: String = "rule"
     ): Boolean {
         return try {
             startForegroundService(
@@ -127,6 +132,7 @@ class MainActivity : FlutterActivity() {
                     putExtra("sni", sni)
                     putExtra("perAppMode", perAppMode)
                     putStringArrayListExtra("perApp", ArrayList(perApp))
+                    putExtra("split", split)
                 }
             )
             true
@@ -142,7 +148,7 @@ class MainActivity : FlutterActivity() {
             val r = pendingResult
             pendingResult = null
             if (resultCode == Activity.RESULT_OK) {
-                r?.success(startTunnel(pendingServer, pendingPassword, pendingSni, pendingPerAppMode, pendingPerApp))
+                r?.success(startTunnel(pendingServer, pendingPassword, pendingSni, pendingPerAppMode, pendingPerApp, pendingSplit))
             } else {
                 r?.success(false)
             }

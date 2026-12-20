@@ -26,6 +26,7 @@ class YamabikoRustVpnService : VpnService() {
         val sni = intent?.getStringExtra("sni") ?: "www.cloudflare.com"
         val perAppMode = intent?.getStringExtra("perAppMode") ?: "off"
         val perApp = intent?.getStringArrayListExtra("perApp") ?: arrayListOf()
+        val split = intent?.getStringExtra("split") ?: "rule"
         if (server.isEmpty() || password.isEmpty()) {
             Log.e(TAG, "missing server/password")
             stopSelf()
@@ -82,7 +83,7 @@ class YamabikoRustVpnService : VpnService() {
             return START_NOT_STICKY
         }
         tun = pfd
-        handle = RustTunnel.nativeStart(pfd.fd, server, password, sni)
+        handle = RustTunnel.nativeStart(pfd.fd, server, password, sni, split)
         isUp = handle != 0L
         Log.i(TAG, "tunnel started handle=$handle fd=${pfd.fd}")
         return START_STICKY

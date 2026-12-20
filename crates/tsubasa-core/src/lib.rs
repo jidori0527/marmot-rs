@@ -2,7 +2,9 @@
 //! tsubasa 1.0.0-rc.3).  M1: session layer (handshake, data packets, replay
 //! window) and the inner frame codec.
 
+pub mod chnroute;
 pub mod crypto;
+pub mod direct;
 pub mod frame;
 pub mod hybrid;
 pub mod mimic;
