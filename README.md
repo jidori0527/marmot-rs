@@ -14,8 +14,9 @@ Flutter + Kotlin + Go 的现有栈。分阶段推进，每个里程碑可验证�
         —— 已连生产节点实测：look 握手成功、3/3 ICMP（10.9.0.1 与 1.1.1.1 都通，8.7–9 ms）
   - [x] FEC 帧解码（FecData 内层解包；repair 忽略 / 未做恢复）
   - [ ] FEC 恢复（GF(256) 条纹、repair、NACK/HARQ）
-  - [~] STREAM 流层（`stream/`）：wire 帧编解码、rangeset、bytequeue、tally/arrivals、bbr 拥塞控制、fec(GF(256) Block/Rebuild，与 Go 向量一致) 已移植并有测试；
-        待移植 stripe 状态机 / stream / conn 主循环（含 datagram, resume）
+  - [x] STREAM 流层（`stream/`，约 5.7k 行 Rust）：wire 帧编解码、rangeset、bytequeue、tally/arrivals、bbr 拥塞控制、GF(256) FEC、stripe 修复调度、stream 收发/流控、conn 主循环、careful resume
+        —— 已对生产节点端到端验证：HTTP GET（example.com / neverssl / cloudflare）200/301；200 KB echo 往返 MATCH（51 ms）；
+        经 1/9 丢包 UDP 代理仍 MATCH（repairs 53 sent / rebuilt 15）
   - [ ] 多路径（paths / PORTS / 端口跳跃）
 - **M2 Android**：Kotlin VpnService 薄壳 + JNI 接 Rust core
 - **M3 UI**：Rust UI 对标 2.9.12 的 Flutter 界面（仪表盘、流量、节点、设置、分流、设计参数、玻璃）
@@ -32,6 +33,13 @@ cargo build --release
 
 ```sh
 ./target/release/tsubasa-cli --server 127.0.0.1:15300 --look quic --look-name www.cloudflare.com --target 1.1.1.1 --source 10.9.0.2 --count 3
+```
+
+流层测试（`--stream HOST:PORT`，加 `--stream-echo N` 做 N 字节回显校验）：
+
+```sh
+./target/release/tsubasa-cli --server 127.0.0.1:15300 --look quic --stream example.com:80
+./target/release/tsubasa-cli --server 127.0.0.1:15300 --look quic --stream 172.17.0.1:19998 --stream-echo 200000
 ```
 
 对测试服务端（无 look）：

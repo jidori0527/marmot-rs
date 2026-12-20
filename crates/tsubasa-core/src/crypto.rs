@@ -733,8 +733,8 @@ mod tests {
 
         let mut resp = Responder::new(psk);
         resp.announce(CAPABILITIES);
-        let (resp_pkt, mut server) = resp.accept(&hello).expect("accept");
-        let mut client = init.finish(&resp_pkt).expect("finish");
+        let (resp_pkt, server) = resp.accept(&hello).expect("accept");
+        let client = init.finish(&resp_pkt).expect("finish");
 
         assert_eq!(client.id(), server.id());
         assert_eq!(client.caps(), CAP_STREAM | CAP_DATAGRAM);

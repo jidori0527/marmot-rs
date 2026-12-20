@@ -370,6 +370,22 @@ pub fn build_data(data: &[u8], seq: u32, pad_to: usize) -> Result<Vec<u8>, Frame
     Ok(b)
 }
 
+/// Encode one STREAM frame: a stream-layer packet under its token, zero-padded
+/// to at least `pad_to` bytes.
+pub fn build_stream(token: u32, data: &[u8], pad_to: usize) -> Result<Vec<u8>, FrameError> {
+    if data.len() > 0xffff {
+        return Err(FrameError::Bounds);
+    }
+    let need = 7 + data.len();
+    let len = pad_to.max(need);
+    let mut b = vec![0u8; len];
+    b[0] = 0x0f;
+    b[1..3].copy_from_slice(&(data.len() as u16).to_be_bytes());
+    b[3..7].copy_from_slice(&token.to_be_bytes());
+    b[7..need].copy_from_slice(data);
+    Ok(b)
+}
+
 pub fn build_keepalive(pad_to: usize) -> Vec<u8> {
     vec![0x03; 1].into_iter().chain(std::iter::repeat(0).take(pad_to.saturating_sub(1))).collect()
 }
@@ -429,5 +445,25 @@ mod tests {
     fn keepalive_parses() {
         let f = build_keepalive(16);
         assert_eq!(Frame::parse(&f).unwrap(), Frame::Keepalive { kind: None, data: vec![] });
+    }
+}
+
+#[cfg(test)]
+mod stream_frame_tests {
+    use super::*;
+
+    #[test]
+    fn stream_frame_roundtrip() {
+        let f = build_stream(0x1234abcd, b"hello stream", 0).unwrap();
+        assert_eq!(f.len(), 7 + 12);
+        match Frame::parse(&f).unwrap() {
+            Frame::Stream { token, data } => {
+                assert_eq!(token, 0x1234abcd);
+                assert_eq!(data, b"hello stream");
+            }
+            other => panic!("{other:?}"),
+        }
+        let padded = build_stream(7, b"x", 100).unwrap();
+        assert_eq!(padded.len(), 100);
     }
 }

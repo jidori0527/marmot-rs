@@ -270,7 +270,6 @@ pub fn peek_uvarint(b: &[u8]) -> Option<(u64, usize)> {
 
 #[cfg(test)]
 pub fn arrivals_test() {
-    use super::*;
     let now = Instant::now();
     let mut a = Arrivals::default();
     for pn in [1u64, 2, 4, 5] {

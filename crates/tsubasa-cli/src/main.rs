@@ -21,6 +21,8 @@ struct Args {
     caps: u64,
     look_quic: bool,
     look_name: String,
+    stream: String,
+    stream_echo: usize,
 }
 
 fn parse_args() -> Args {
@@ -33,6 +35,8 @@ fn parse_args() -> Args {
         caps: CAP_STREAM | CAP_DATAGRAM,
         look_quic: false,
         look_name: "www.cloudflare.com".into(),
+        stream: String::new(),
+        stream_echo: 0,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -47,6 +51,8 @@ fn parse_args() -> Args {
             "--count" => a.count = v.parse().expect("count"),
             "--look" => a.look_quic = v == "quic",
             "--look-name" => a.look_name = v,
+            "--stream" => a.stream = v,
+            "--stream-echo" => a.stream_echo = v.parse().expect("echo bytes"),
             "--caps" => {
                 a.caps = 0;
                 for p in v.split(',') {
@@ -60,7 +66,7 @@ fn parse_args() -> Args {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: tsubasa-cli --server HOST:PORT --password PW [--target IP] [--source IP] [--count N] [--caps stream,datagram] [--look quic --look-name SNI]"
+                    "usage: tsubasa-cli --server HOST:PORT --password PW [--target IP] [--source IP] [--count N] [--caps stream,datagram] [--look quic --look-name SNI] [--stream HOST:PORT [--stream-echo N]]"
                 );
                 std::process::exit(0);
             }
@@ -87,6 +93,11 @@ fn main() {
     } else {
         (handshake(&sock, psk, args.caps), None)
     };
+
+    if !args.stream.is_empty() {
+        stream_probe(&sock, &session, shaper.as_ref(), &args.stream, args.stream_echo);
+        return;
+    }
 
     // ICMP echo request to the server's TUN address, inside a DATA frame.
     let mut sent_at: HashMap<u16, Instant> = HashMap::new();
@@ -345,4 +356,132 @@ fn check_echo_reply(data: &[u8], ident: u16) -> Option<(u16, u16)> {
         return None;
     }
     Some((0, seq))
+}
+
+/// Open one reliable stream through the far end to `addr` (HOST:PORT), send a
+/// small HTTP/1.0 request, and print what comes back. Exercises the STREAM
+/// layer against the Go server.
+fn stream_probe(
+    sock: &UdpSocket,
+    session: &Session,
+    shaper: Option<&tsubasa_core::mimic::DataShaper>,
+    addr: &str,
+    echo: usize,
+) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tsubasa_core::stream::{Config, Conn};
+
+    let ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u32;
+    let token: u32 = ns | 0xa500_0000;
+    let host = addr.rsplit_once(':').map(|x| x.0).unwrap_or(addr);
+    let mut conn = Conn::new(Config {
+        client: true,
+        max_packet: 1150,
+        tail_repair: true,
+        ..Config::default()
+    });
+    let id = conn.open(addr);
+    let req = format!("GET / HTTP/1.0\r\nHost: {host}\r\nUser-Agent: tsubasa-rs\r\n\r\n");
+    let payload: Vec<u8> = if echo > 0 {
+        (0..echo).map(|i| (i % 251) as u8).collect()
+    } else {
+        req.into_bytes()
+    };
+    println!(
+        "stream {id}: token {token:08x}, asking the far end for {addr} ({})",
+        if echo > 0 { format!("echo {echo}B") } else { "HTTP/1.0 GET".into() }
+    );
+    let mut written = 0usize;
+    let mut got: Vec<u8> = Vec::new();
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs(12);
+    let mut buf = [0u8; 4096];
+    sock.set_read_timeout(Some(Duration::from_millis(2))).unwrap();
+    let mut last_progress = Instant::now();
+    while Instant::now() < deadline {
+        let now = Instant::now();
+        conn.on_timers(now);
+        conn.send_all(now);
+        if written < payload.len() {
+            let n = conn.write(id, &payload[written..], false);
+            written += n;
+            if written == payload.len() && echo == 0 {
+                println!("stream {id}: sent request ({}B)", n);
+            }
+        }
+        for p in conn.take_out() {
+            if let Ok(f) = frame::build_stream(token, &p, 0) {
+                if let Ok(mut wire) = session.seal(&f) {
+                    if let Some(s) = shaper {
+                        wire = s.wrap(&wire);
+                    }
+                    let _ = sock.send(&wire);
+                }
+            }
+        }
+        match sock.recv(&mut buf) {
+            Ok(n) => {
+                let pkt: Vec<u8> = match shaper {
+                    Some(s) => match s.unwrap(&buf[..n]) {
+                        Some(v) => v,
+                        None => continue,
+                    },
+                    None => buf[..n].to_vec(),
+                };
+                if let Ok((pt, _)) = session.open(&pkt) {
+                    if let Ok(Frame::Stream { token: t, data }) = unwrap_fec(Frame::parse(&pt)) {
+                        if t == token {
+                            conn.receive(&data, Instant::now());
+                        }
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+        while let Some(b) = conn.read(id) {
+            got.extend_from_slice(&b);
+            last_progress = Instant::now();
+        }
+        if echo > 0 {
+            if got.len() >= echo {
+                break;
+            }
+        } else {
+            if conn.stream_finished(id) {
+                break;
+            }
+            if !got.is_empty() && last_progress.elapsed() > Duration::from_millis(500) {
+                break;
+            }
+        }
+    }
+    let st = conn.stats();
+    println!(
+        "stream {id}: got {}B in {}ms, srtt {:?}, bw {:.0} B/s, sent {} pkts, delivered {}B, repairs {} rebuilt {} (loss {:.3})",
+        got.len(),
+        start.elapsed().as_millis(),
+        st.srtt,
+        st.bandwidth,
+        st.sent_packets,
+        st.delivered_bytes,
+        st.repairs,
+        st.rebuilt,
+        st.loss
+    );
+    if echo > 0 {
+        let ok = got.len() == echo && got == payload;
+        println!(
+            "echo: sent {written}B, got {}B, {}",
+            got.len(),
+            if ok { "MATCH" } else { "MISMATCH" }
+        );
+        return;
+    }
+    let text = String::from_utf8_lossy(&got);
+    for line in text.lines().take(12) {
+        println!("  | {line}");
+    }
 }
