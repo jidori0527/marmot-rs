@@ -44,6 +44,9 @@ static S_REPAIRED: AtomicU64 = AtomicU64::new(0);
 static S_REPAIRS: AtomicU64 = AtomicU64::new(0);
 static S_BW: AtomicU64 = AtomicU64::new(0);
 static S_CC_MODE: AtomicU64 = AtomicU64::new(0);
+static S_DIRECTS: AtomicU64 = AtomicU64::new(0);
+static S_DIRECT_TX: AtomicU64 = AtomicU64::new(0);
+static S_DIRECT_RX: AtomicU64 = AtomicU64::new(0);
 static S_ERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static LOGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -60,6 +63,7 @@ fn reset_stats() {
         &S_RAW_TX_BYTES, &S_RAW_RX_BYTES,
         &S_RTT_US, &S_MIN_RTT_US, &S_LOSS_PM, &S_CWND, &S_SENT_PKTS, &S_DELIVERED,
         &S_LOST, &S_REBUILT, &S_REPAIRED, &S_REPAIRS, &S_BW, &S_CC_MODE,
+        &S_DIRECTS, &S_DIRECT_TX, &S_DIRECT_RX,
     ] {
         a.store(0, Ordering::Relaxed);
     }
@@ -95,7 +99,7 @@ pub fn stats_json() -> String {
         .and_then(|g| g.clone())
         .unwrap_or_default();
     format!(
-        "{{\"up\":{},\"session\":\"{:08x}\",\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"err\":\"{}\"}}",
+        "{{\"up\":{},\"session\":\"{:08x}\",\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"err\":\"{}\"}}",
         S_UP.load(Ordering::Relaxed),
         S_SESSION.load(Ordering::Relaxed),
         S_TUN_IN.load(Ordering::Relaxed),
@@ -125,6 +129,9 @@ pub fn stats_json() -> String {
         S_REPAIRS.load(Ordering::Relaxed),
         S_BW.load(Ordering::Relaxed),
         cc_name(S_CC_MODE.load(Ordering::Relaxed)),
+        S_DIRECTS.load(Ordering::Relaxed),
+        S_DIRECT_TX.load(Ordering::Relaxed),
+        S_DIRECT_RX.load(Ordering::Relaxed),
         json_escape(&err)
     )
 }
@@ -179,9 +186,16 @@ fn log(msg: &str) {
     eprintln!("yamabiko-rust: {msg}");
 }
 
-fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicBool>) {
+fn run_tun(
+    fd: RawFd,
+    server: &str,
+    password: &str,
+    sni: &str,
+    split: &str,
+    stop: Arc<AtomicBool>,
+) {
     use std::time::Instant as StdInstant;
-    use tsubasa_core::netstack::NetStack;
+    use tsubasa_core::netstack::{NetStack, RouteCfg};
     use tsubasa_core::stream::{Config as StreamConfig, Conn};
 
     reset_stats();
@@ -234,6 +248,16 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
             | 0xa500_0000
     };
     let mut net = NetStack::new([10, 9, 0, 2]);
+    let rule_mode = split != "global";
+    net.set_route(RouteCfg {
+        rule_mode,
+        china_direct: true,
+    });
+    log(if rule_mode {
+        "route: 规则模式（国内 IP 直连，其余经隧道）"
+    } else {
+        "route: 全局模式（全部经隧道）"
+    });
     let mut fetch_job: Option<fetch::FetchDrive> = None;
 
     let mut buf = [0u8; 4096];
@@ -254,12 +278,13 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
         if last_report.elapsed() >= Duration::from_secs(5) {
             last_report = StdInstant::now();
             log(&format!(
-                "stats: tun_in={} tun_out={} v6_skipped={} tcp_in={} flows={} sfx={} sfrx={} sent={} recv={}",
+                "stats: tun_in={} tun_out={} v6_skipped={} tcp_in={} flows={} direct={} sfx={} sfrx={} sent={} recv={}",
                 in_pkts,
                 out_pkts,
                 v6_skipped,
                 tcp_in,
                 net.flows(),
+                net.directs(),
                 sfx,
                 sfrx,
                 tunnel.sent,
@@ -415,6 +440,9 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
         S_V6.store(v6_skipped, Ordering::Relaxed);
         S_TCP_IN.store(tcp_in, Ordering::Relaxed);
         S_FLOWS.store(net.flows() as u64, Ordering::Relaxed);
+        S_DIRECTS.store(net.directs(), Ordering::Relaxed);
+        S_DIRECT_TX.store(net.direct_tx(), Ordering::Relaxed);
+        S_DIRECT_RX.store(net.direct_rx(), Ordering::Relaxed);
         S_SFX.store(sfx, Ordering::Relaxed);
         S_SFRX.store(sfrx, Ordering::Relaxed);
         S_SENT.store(tunnel.sent, Ordering::Relaxed);
@@ -468,6 +496,7 @@ mod jni_api {
         server: JString,
         password: JString,
         sni: JString,
+        split: JString,
     ) -> jlong {
         let server: String = env
             .get_string(&server)
@@ -478,9 +507,13 @@ mod jni_api {
             .map(|s| s.into())
             .unwrap_or_default();
         let sni: String = env.get_string(&sni).map(|s| s.into()).unwrap_or_default();
+        let split: String = env
+            .get_string(&split)
+            .map(|s| s.into())
+            .unwrap_or_else(|_| "rule".to_string());
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
-        let join = std::thread::spawn(move || run_tun(fd, &server, &password, &sni, st));
+        let join = std::thread::spawn(move || run_tun(fd, &server, &password, &sni, &split, st));
         let h = Box::new(Session {
             stop,
             join: Some(join),
@@ -505,6 +538,23 @@ mod jni_api {
         _class: JClass,
     ) -> jni::sys::jstring {
         match env.new_string(super::logs_text()) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    /// The embedded China CIDR set's date and size for the split page.
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeChnrouteInfo(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jstring {
+        let json = format!(
+            "{{\"date\":\"{}\",\"count\":{}}}",
+            tsubasa_core::chnroute::date(),
+            tsubasa_core::chnroute::cidrs()
+        );
+        match env.new_string(json) {
             Ok(s) => s.into_raw(),
             Err(_) => std::ptr::null_mut(),
         }

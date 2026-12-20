@@ -143,6 +143,9 @@ class RustStats {
   final int repairs;
   final int bw;
   final String cc;
+  final int directFlows;
+  final int directTx;
+  final int directRx;
   final String err;
 
   const RustStats({
@@ -175,6 +178,9 @@ class RustStats {
     required this.repairs,
     required this.bw,
     required this.cc,
+    required this.directFlows,
+    required this.directTx,
+    required this.directRx,
     required this.err,
   });
 
@@ -213,6 +219,9 @@ class RustStats {
         repairs: n('repairs'),
         bw: n('bw'),
         cc: (m['cc'] as String?) ?? '',
+        directFlows: n('direct_flows'),
+        directTx: n('direct_tx'),
+        directRx: n('direct_rx'),
         err: (m['err'] as String?) ?? '',
       );
     } catch (_) {
@@ -258,6 +267,8 @@ class AppState extends ChangeNotifier {
   String themeMode = 'auto';
   String palette = 'nozomi';
   SplitMode split = SplitMode.rule;
+  String chnrouteDate = '';
+  int chnrouteCount = 0;
 
   // Nodes.
   final List<NodeConfig> nodes = [];
@@ -311,6 +322,9 @@ class AppState extends ChangeNotifier {
     final sp = await SharedPreferences.getInstance();
     themeMode = sp.getString('theme') ?? 'auto';
     palette = sp.getString('palette') ?? 'nozomi';
+    split = sp.getString('split') == 'global'
+        ? SplitMode.global
+        : SplitMode.rule;
     perAppMode = sp.getString('per_app_mode') ?? 'off';
     perApp = sp.getStringList('per_app') ?? [];
     subUrl = sp.getString('sub_url') ?? '';
@@ -386,9 +400,33 @@ class AppState extends ChangeNotifier {
     await sp.setString('palette', id);
   }
 
-  void setSplit(SplitMode m) {
+  Future<void> setSplit(SplitMode m) async {
+    if (m == split) return;
     split = m;
     notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('split', m == SplitMode.global ? 'global' : 'rule');
+    if (isConnected) await restart();
+  }
+
+  /// 换出站模式等需要按新配置重来的地方：断开再连（同一个 VPN 权限）。
+  Future<void> restart() async {
+    if (busy) return;
+    await stop();
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    await start();
+  }
+
+  /// 国内网段（分流用的 chnroute）的生成日期与条数，来自 Rust 核心。
+  Future<void> loadChnrouteInfo() async {
+    if (chnrouteCount > 0) return;
+    try {
+      final raw = await _ch.invokeMethod<String>('chnrouteInfo') ?? '';
+      final m = jsonDecode(raw) as Map<String, dynamic>;
+      chnrouteDate = (m['date'] as String?) ?? '';
+      chnrouteCount = (m['count'] as num?)?.toInt() ?? 0;
+      notifyListeners();
+    } catch (_) {}
   }
 
   Future<void> setPerAppMode(String v) async {
@@ -711,6 +749,7 @@ class AppState extends ChangeNotifier {
         'sni': node.sni,
         'perAppMode': perAppMode,
         'perApp': perAppMode == 'off' ? <String>[] : perApp,
+        'split': split == SplitMode.global ? 'global' : 'rule',
       });
       if (ok == true) {
         running = true;

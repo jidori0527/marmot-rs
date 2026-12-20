@@ -7,7 +7,7 @@ object RustTunnel {
     }
 
     /** Hand the TUN fd and the server settings to the Rust loop; returns a handle. */
-    external fun nativeStart(fd: Int, server: String, password: String, sni: String): Long
+    external fun nativeStart(fd: Int, server: String, password: String, sni: String, split: String): Long
 
     /** Stop the loop and join its thread. */
     external fun nativeStop(handle: Long)
@@ -20,4 +20,7 @@ object RustTunnel {
 
     /** One HTTP/1.1 GET over the tunnel's stream layer (speed test); blocks. */
     external fun nativeFetch(addr: String, request: String, maxBytes: Int, timeoutMs: Long): String?
+
+    /** The embedded China CIDR set: {"date":"...","count":N}. */
+    external fun nativeChnrouteInfo(): String?
 }

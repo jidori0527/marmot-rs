@@ -1,5 +1,5 @@
 // Yamabiko Rust — the 设置 (settings) page, after the trial client:
-// 外观与主题, 分流与代理 (分应用代理), 运行诊断 (诊断日志), 设计 (设计参数) and
+// 外观与主题, 分流与代理 (分流, 分应用代理), 运行诊断 (诊断日志), 设计 (设计参数) and
 // 版本与更新 (检查更新).
 
 import 'package:flutter/material.dart';
@@ -8,6 +8,7 @@ import 'app_state.dart';
 import 'design_page.dart';
 import 'logs_page.dart';
 import 'per_app_page.dart';
+import 'split_page.dart';
 import 'theme.dart';
 import 'update.dart';
 import 'widgets.dart';
@@ -148,6 +149,14 @@ class _SettingsPageState extends State<SettingsPage> {
                         type: MaterialType.transparency,
                         child: Column(
                           children: [
+                            _Entry(
+                              icon: Icons.alt_route,
+                              title: '分流',
+                              subtitle: s.split == SplitMode.global
+                                  ? '全局模式 · 全部经隧道'
+                                  : '规则模式 · 国内 IP 直连',
+                              onTap: () => _push(const SplitPage()),
+                            ),
                             _Entry(
                               icon: Icons.apps_outlined,
                               title: '分应用代理',

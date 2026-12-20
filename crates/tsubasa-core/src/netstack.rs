@@ -15,6 +15,7 @@ use smoltcp::socket::tcp::{self, State as TcpState};
 use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpListenEndpoint, Ipv4Address};
 
+use crate::direct::{self, Direct};
 use crate::stream::Conn;
 
 const MTU: usize = 1500;
@@ -83,10 +84,33 @@ impl Device for TunDev {
     }
 }
 
+/// How the stack routes TCP flows. 规则模式 = China IPv4 destinations
+/// (chnroute) leave by the phone's own network (a direct socket from this
+/// process, which sits outside the VPN), all others ride the tunnel's
+/// streams. 全局模式 = everything by stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouteCfg {
+    pub rule_mode: bool,
+    pub china_direct: bool,
+}
+
+impl Default for RouteCfg {
+    fn default() -> Self {
+        RouteCfg {
+            rule_mode: false,
+            china_direct: true,
+        }
+    }
+}
+
 struct Flow {
     handle: SocketHandle,
     /// The tsubasa stream (0 until opened).
     stream: u64,
+    /// Split route: dialled outside the tunnel when Some.
+    direct: Option<Direct>,
+    /// The direct socket has no more to read.
+    rx_closed: bool,
     target: String,
     lport: u16,
     remote: Ipv4Address,
@@ -105,6 +129,10 @@ pub struct NetStack {
     sockets: SocketSet<'static>,
     t0: StdInstant,
     flows: Vec<Flow>,
+    route: RouteCfg,
+    directs: u64,
+    direct_tx: u64,
+    direct_rx: u64,
 }
 
 impl NetStack {
@@ -130,7 +158,27 @@ impl NetStack {
             sockets: SocketSet::new(vec![]),
             t0: StdInstant::now(),
             flows: Vec::new(),
+            route: RouteCfg::default(),
+            directs: 0,
+            direct_tx: 0,
+            direct_rx: 0,
         }
+    }
+
+    /// The split-route settings for flows opened from now on.
+    pub fn set_route(&mut self, r: RouteCfg) {
+        self.route = r;
+    }
+
+    /// Flows dialled directly since the stack was made / bytes each way.
+    pub fn directs(&self) -> u64 {
+        self.directs
+    }
+    pub fn direct_tx(&self) -> u64 {
+        self.direct_tx
+    }
+    pub fn direct_rx(&self) -> u64 {
+        self.direct_rx
     }
 
     /// Feed one packet read from the TUN. Only IPv4 TCP is taken; the caller
@@ -172,6 +220,8 @@ impl NetStack {
                 self.flows.push(Flow {
                     handle,
                     stream: 0,
+                    direct: None,
+                    rx_closed: false,
                     target: format!("{remote}:{rport}"),
                     lport,
                     remote,
@@ -196,31 +246,59 @@ impl NetStack {
                 break;
             }
         }
+        let route = self.route;
         let sockets = &mut self.sockets;
         let flows = &mut self.flows;
         let mut dead: Vec<usize> = Vec::new();
+        let mut directs = 0u64;
+        let mut d_tx = 0u64;
+        let mut d_rx = 0u64;
         for (i, f) in flows.iter_mut().enumerate() {
             let sock = sockets.get_mut::<tcp::Socket>(f.handle);
             let st = sock.state();
-            if f.stream == 0 && st != TcpState::Listen && st != TcpState::Closed {
-                f.stream = conn.open(&f.target);
+            if f.stream == 0 && f.direct.is_none() && st != TcpState::Listen && st != TcpState::Closed
+            {
+                if route.rule_mode
+                    && route.china_direct
+                    && crate::chnroute::contains(f.remote.octets())
+                {
+                    f.direct = Some(direct::dial(&f.target));
+                    directs += 1;
+                } else {
+                    f.stream = conn.open(&f.target);
+                }
             }
             if conn.is_closed() {
                 sock.abort();
             }
-            // App -> stream.
+            // App -> path.
             if sock.may_recv() {
                 let _ = sock.recv(|buf| {
                     f.to_conn.extend_from_slice(buf);
                     (buf.len(), ())
                 });
             }
-            if f.stream != 0 && !f.to_conn.is_empty() {
+            if let Some(d) = f.direct.as_mut() {
+                if !f.to_conn.is_empty() {
+                    if let Some(tx) = d.to_net.as_ref() {
+                        let n = f.to_conn.len() as u64;
+                        match tx.send(std::mem::take(&mut f.to_conn)) {
+                            Ok(()) => d_tx += n,
+                            Err(e) => {
+                                f.to_conn = e.0;
+                                f.to_conn.clear();
+                            }
+                        }
+                    } else {
+                        f.to_conn.clear();
+                    }
+                }
+            } else if f.stream != 0 && !f.to_conn.is_empty() {
                 let n = conn.write(f.stream, &f.to_conn, false);
                 f.to_conn.drain(..n);
             }
-            // App's FIN -> the stream's write side.
-            if f.stream != 0
+            // App's FIN -> the path's write side.
+            if (f.stream != 0 || f.direct.is_some())
                 && !f.app_fin
                 && f.to_conn.is_empty()
                 && matches!(
@@ -228,22 +306,49 @@ impl NetStack {
                     TcpState::CloseWait | TcpState::Closing | TcpState::LastAck | TcpState::TimeWait
                 )
             {
-                conn.write_close(f.stream);
+                if f.stream != 0 {
+                    conn.write_close(f.stream);
+                }
+                if let Some(d) = f.direct.as_mut() {
+                    d.to_net = None;
+                }
                 f.app_fin = true;
             }
-            // Stream -> app.
-            if f.stream != 0 {
-                while let Some(d) = conn.read(f.stream) {
-                    f.to_app.extend_from_slice(&d);
+            // Path -> app.
+            let far_done = if let Some(d) = f.direct.as_ref() {
+                loop {
+                    match d.from_net.try_recv() {
+                        Ok(b) => {
+                            d_rx += b.len() as u64;
+                            f.to_app.extend_from_slice(&b);
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            f.rx_closed = true;
+                            break;
+                        }
+                    }
                 }
-            }
+                f.rx_closed
+            } else {
+                if f.stream != 0 {
+                    while let Some(d) = conn.read(f.stream) {
+                        f.to_app.extend_from_slice(&d);
+                    }
+                }
+                f.stream != 0 && conn.stream_finished(f.stream)
+            };
             if !f.to_app.is_empty() && sock.can_send() {
                 if let Ok(n) = sock.send_slice(&f.to_app) {
                     f.to_app.drain(..n);
                 }
             }
             // The far end's FIN -> FIN to the app once everything went.
-            if f.stream != 0 && !f.far_fin && conn.fin_recv(f.stream) && f.to_app.is_empty() {
+            if (f.stream != 0 || f.direct.is_some())
+                && !f.far_fin
+                && far_done
+                && f.to_app.is_empty()
+            {
                 sock.close();
                 f.far_fin = true;
             }
@@ -251,6 +356,7 @@ impl NetStack {
                 if f.stream != 0 && !conn.is_closed() {
                     conn.close_stream(f.stream);
                 }
+                f.direct = None;
                 dead.push(i);
             }
         }
@@ -258,6 +364,9 @@ impl NetStack {
             let f = self.flows.remove(i);
             self.sockets.remove(f.handle);
         }
+        self.directs += directs;
+        self.direct_tx += d_tx;
+        self.direct_rx += d_rx;
         std::mem::take(&mut self.dev.tx)
     }
 

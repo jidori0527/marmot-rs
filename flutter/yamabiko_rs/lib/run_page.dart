@@ -50,6 +50,7 @@ class _RunPageState extends State<RunPage> {
                       if (err.isNotEmpty) _ErrorCard(text: err),
                       _SpeedCard(s: s),
                       _SpeedTestCard(s: s),
+                      const _OutboundCard(),
                       _DetailsToggle(
                         open: _details,
                         summary: _detailsSummary(s),
@@ -381,6 +382,54 @@ class _ErrorCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 出站模式: 规则模式 (国内直连) / 全局模式 — the same switch as the 分流 page.
+class _OutboundCard extends StatelessWidget {
+  const _OutboundCard();
+
+  @override
+  Widget build(BuildContext context) {
+    return LiveBuilder(
+      listenable: AppState.instance,
+      builder: (context, _) {
+        final s = AppState.instance;
+        return AppCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.alt_route,
+                    size: 18,
+                    color: YamabikoColors.muted(context),
+                  ),
+                  const SizedBox(width: 6),
+                  const Text(
+                    '出站模式',
+                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              const SplitControl(),
+              const SizedBox(height: 10),
+              Text(
+                s.split == SplitMode.global
+                    ? '所有公网流量均经隧道传输'
+                    : '国内 IP 直连，其余流量经隧道',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: YamabikoColors.muted(context),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

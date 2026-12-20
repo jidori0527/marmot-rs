@@ -9,12 +9,12 @@
 | 仪表盘 | 链路详情 |
 |---|---|
 | ![仪表盘](docs/screens/dashboard.png) | ![链路详情](docs/screens/details.png) |
-| **流量** | **代理** |
-| ![流量](docs/screens/traffic.png) | ![代理](docs/screens/nodes.png) |
-| **设置** | **分应用代理** |
-| ![设置](docs/screens/settings.png) | ![分应用代理](docs/screens/per_app.png) |
-| **诊断日志** | **设计参数** |
-| ![诊断日志](docs/screens/logs.png) | ![设计参数](docs/screens/design.png) |
+| **分流** | **流量** |
+| ![分流](docs/screens/split.png) | ![流量](docs/screens/traffic.png) |
+| **代理** | **设置** |
+| ![代理](docs/screens/nodes.png) | ![设置](docs/screens/settings.png) |
+| **分应用代理** | **诊断日志** |
+| ![分应用代理](docs/screens/per_app.png) | ![诊断日志](docs/screens/logs.png) |
 
 （README 截图里的节点地址已打码。）
 
@@ -61,7 +61,8 @@
         订阅链接更新/重复更新不重复；导入 tsubasa:// 链接、左滑删除；诊断日志页有内容；
         节点测速 3/3 成功（16.9 / 19.2 / 83.5 Mbps，TTFB 252 / 255 / 443 ms）
   - [x] Rust 核心 fetch（经流层一次性 HTTP/1.1 GET）+ 仪表盘节点测速卡片（10 MiB，TTFB 与 Mbps）
-  - [ ] 分流（规则 / 全局、域名规则、通道、规则包）、多路径轨道、
+  - [x] 分流 v0.1：规则 / 全局模式、chnroute 国内网段直连（Rust netstack 按流直拨）、出站模式卡片、分流页
+  - [ ] 分流的其余部分（域名规则 / 探测 / 通道 / 规则包 / 最近判定 / 连接列表）、多路径轨道、
         流量账本（今日/7天/30天、域名排行、应用排行、时段分布、按天）、IP 归属查询、应用内更新下载
         —— 逐项状态与原因见 [`docs/PARITY.md`](docs/PARITY.md)
 

@@ -17,7 +17,7 @@
 | 错误卡片 + 查看核心日志 | ✅ | |
 | 网络速度卡片（↑/↓ 速率、累计、60 s 折线） | ✅ | 来自 TUN 字节计数，0.5 s 采样 |
 | 节点测速卡片（经隧道下载 10 MB、首字节 ms） | ✅ | Rust `fetch.rs`：`Conn.open` → HTTP/1.1 GET `http://speed.cloudflare.com/__down?bytes=10MiB`（无 TLS，走 80），TTFB 自 dial 起算，速率 = 字节×8 / 总时长 |
-| 出站模式卡片（规则模式 / 全局模式） | ❌ | 核心无分流（chnroute / 域名规则 / 探测） |
+| 出站模式卡片（规则模式 / 全局模式） | ✅ | `_OutboundCard` + `SplitControl`；切换 → `setSplit` 存盘 → 已连接时 `restart()`（断开再连，同一 VPN 权限） |
 | 配置卡片（节点名、地址、已激活） | ❌ | 未放；主机/节点名已在状态卡片 |
 | 链路详情折叠行（summary、展开） | ✅ | summary = `<rtt> ms · 质量 X` |
 | 链路详情 · 4 格（当前延迟 / 传输通道 / 累计下行 / 累计上行） | ✅ | 传输通道固定 `UDP+BBR`，没有 PMTU 数 |
@@ -36,10 +36,10 @@
 
 | 功能 | 状态 | 备注 |
 |---|---|---|
-| 规则模式 / 全局模式出站 | ❌ | 现在恒为全局（所有流量进 TUN → 隧道） |
+| 规则模式 / 全局模式出站 | ⚠️ | v0.2.2 起规则模式 = 国内 IPv4（chnroute）直连、其余走隧道（Rust `direct.rs` 本机直拨 `TcpStream`，`netstack` 按流选流/直拨）；全局模式 = 全部走隧道。切换需重连（自动）。域名规则 / DNS 判定未做 |
 | 域名规则（后缀/精确/关键词 → 直连/隧道/拦截） | ❌ | |
 | 通道路由（通道→节点）、新建/删除通道 | ❌ | |
-| 规则包（7 个列表）与更新、国内网段（chnroute） | ❌ | |
+| 规则包（7 个列表）与更新、国内网段（chnroute） | ⚠️ | chnroute 已内置（`tsubasa-core/src/chnroute.txt`，Loyalsoldier geoip cn，2026-12-17，4139 条，二分查找）；规则包未做 |
 | 最近判定 / 域名查询（查这个域名走哪条路） | ❌ | |
 | 实时连接列表 | ❌ | |
 | 按应用代理（不启用 / 仅选中 / 排除选中，搜索、清空） | ✅ | Kotlin VpnService `addAllowedApplication` / `addDisallowedApplication`；改动重连后生效 |
@@ -61,7 +61,7 @@
 | 功能 | 状态 | 备注 |
 |---|---|---|
 | 外观与主题（自动/浅色/深色、7 调色板横排） | ✅ | |
-| 分流规则入口 | ❌ | 同分流 |
+| 分流规则入口 | ⚠️ | 设置 → 分流 → `split_page.dart`：出站模式、国内直连（网段日期/条数、本次直连条数、直连流量）；域名规则/通道/连接列表未做 |
 | 分应用代理入口 | ✅ | |
 | 流量 · IP 归属查询（ip-api.com） | ❌ | 未做 |
 | 运行诊断 · 诊断日志（核心环形日志、刷新、等宽可选文本） | ✅ | Rust 侧 400 行环形缓冲，JNI `nativeLogs` |
@@ -78,6 +78,14 @@
 - IPv6（仍跳过，与服务端 IPv4-only TUN 一致）
 - 节点热切换（不断线切换节点）
 - 应用内更新下载/安装
+
+## 0.2.2 新增
+
+- 分流 v0.1（IP 级）：`chnroute.rs`（内嵌 4139 条国内 CIDR，`contains` 二分）、`direct.rs`（本机 `TcpStream` 直拨 + 读/写线程 + 通道）、`netstack.rs` `RouteCfg`（规则模式按 dst IP 选直连 / 流）；stats 新增 `direct_flows` / `direct_tx` / `direct_rx`，日志 `stats: … direct=N`
+- 仪表盘「出站模式」卡（规则模式 / 全局模式 + 说明），切换后自动重连；设置新增「分流」入口 + 分流页（模式、国内网段 4139 条 · 2026-12-17、本次直连 N 条、直连流量 ↑/↓）
+- JNI `nativeStart(..., split)`、`nativeChnrouteInfo()`；通道 `chnrouteInfo`；`AppState.setSplit` 存盘 + `restart()`、`loadChnrouteInfo()`
+- 实测（MuMu）：规则模式百度 → `direct=6/9`、直连流量 ↑19.4 KB / ↓106.3 KB；全局模式百度 → `direct=0`、`sfx=171`；分流页/设置入口正常；cargo test 17 通过
+- 未做：域名规则（DNS desk / SNI）、探测、通道、规则包、最近判定、实时连接列表
 
 ## 0.2.1 新增
 
