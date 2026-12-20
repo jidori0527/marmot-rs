@@ -14,4 +14,7 @@ object RustTunnel {
 
     /** The core's counters as one JSON object (see stats_json in Rust). */
     external fun nativeStats(): String
+
+    /** The core's ring of recent log lines, one per line. */
+    external fun nativeLogs(): String?
 }

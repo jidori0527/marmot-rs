@@ -1,15 +1,27 @@
-// Yamabiko Rust — the dashboard: one switch, the session, the core's counters.
+// Yamabiko Rust — the 仪表盘 (dashboard) page, laid out after the trial
+// client's: status card (state pill, exit address, the round switch, 运行时长
+// / 节点), 网络速度 as one card with two sparkline tiles, and 链路详情 folded
+// away (link health / FEC recovery / traffic counters) until asked for.
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_state.dart';
+import 'geo.dart';
+import 'logs_page.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-class RunPage extends StatelessWidget {
+class RunPage extends StatefulWidget {
   final VoidCallback onOpenSettings;
   const RunPage({super.key, required this.onOpenSettings});
+
+  @override
+  State<RunPage> createState() => _RunPageState();
+}
+
+class _RunPageState extends State<RunPage> {
+  bool _details = false;
 
   @override
   Widget build(BuildContext context) {
@@ -17,6 +29,7 @@ class RunPage extends StatelessWidget {
       listenable: AppState.instance,
       builder: (context, _) {
         final s = AppState.instance;
+        final node = s.activeNode;
         final err = (s.stats?.err ?? '').isNotEmpty
             ? s.stats!.err
             : s.lastError;
@@ -30,12 +43,19 @@ class RunPage extends StatelessWidget {
                 child: ListView(
                   padding: const EdgeInsets.only(top: 4, bottom: 104),
                   children: [
-                    _StatusCard(s: s),
-                    if (err.isNotEmpty) _ErrorCard(text: err),
-                    _StatsCard(s: s),
-                    if (s.server.isEmpty)
-                      _NoNodeCard(onOpenSettings: onOpenSettings),
-                    const _CoreCard(),
+                    if (node == null)
+                      _NoNodeCard(onTap: widget.onOpenSettings)
+                    else ...[
+                      _StatusCard(s: s, node: node),
+                      if (err.isNotEmpty) _ErrorCard(text: err),
+                      _SpeedCard(s: s),
+                      _DetailsToggle(
+                        open: _details,
+                        summary: _detailsSummary(s),
+                        onTap: () => setState(() => _details = !_details),
+                      ),
+                      if (_details) ...[_StatsRow(s: s), _LossCard(s: s)],
+                    ],
                   ],
                 ),
               ),
@@ -47,17 +67,57 @@ class RunPage extends StatelessWidget {
   }
 }
 
+String _detailsSummary(AppState s) {
+  final st = s.stats;
+  if (!s.isConnected || st == null || !st.hasLink) return '未运行';
+  return '${st.rttMs.toStringAsFixed(0)} ms · 质量 ${_qualityOf(st.rttMs)}';
+}
+
+class _NoNodeCard extends StatelessWidget {
+  final VoidCallback onTap;
+  const _NoNodeCard({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AppCard(
+        child: Column(
+          children: [
+            const Text(
+              '尚未添加节点',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '前往「代理」导入链接或手动添加',
+              style: TextStyle(color: YamabikoColors.muted(context)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _StatusCard extends StatelessWidget {
   final AppState s;
-  const _StatusCard({required this.s});
+  final NodeConfig node;
+  const _StatusCard({required this.s, required this.node});
 
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final connected = s.isConnected;
+    final busy = s.busy;
+    final st = connected ? s.stats : null;
     final accent = YamabikoColors.green;
-    final state = connected ? '运行中' : (s.running ? '连接中' : '未运行');
-    final session = s.stats?.session ?? '';
+    final host = _hostOf(node.server);
+    final chips = <String>[
+      if (st != null && st.hasLink) '质量 ${_qualityOf(st.rttMs)}',
+    ];
+
     return AppCard(
       padding: const EdgeInsets.fromLTRB(20, 16, 16, 18),
       child: Column(
@@ -91,7 +151,7 @@ class _StatusCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  state,
+                  connected ? '运行中' : (busy ? '连接中' : '未运行'),
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -112,10 +172,13 @@ class _StatusCard extends StatelessWidget {
                   color: dark ? YamabikoColors.tileDark : YamabikoColors.tile,
                   borderRadius: BorderRadius.circular(14),
                 ),
-                child: Icon(
-                  Icons.lan_outlined,
-                  size: 22,
-                  color: YamabikoColors.muted(context),
+                child: Text(
+                  nodeFlag(node.name),
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
+                    color: YamabikoColors.muted(context),
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
@@ -124,7 +187,7 @@ class _StatusCard extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      s.server.isEmpty ? '未配置节点' : s.server,
+                      host,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
@@ -133,16 +196,15 @@ class _StatusCard extends StatelessWidget {
                         letterSpacing: -0.3,
                       ),
                     ),
-                    if (session.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        '会话 $session · look ${s.sni}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: YamabikoColors.muted(context),
-                        ),
+                    if (chips.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final c in chips)
+                            FeatureTag(c, green: c == '质量 优秀' || c == '质量 良好'),
+                        ],
                       ),
                     ],
                   ],
@@ -151,8 +213,7 @@ class _StatusCard extends StatelessWidget {
               const SizedBox(width: 8),
               _SwitchButton(
                 connected: connected,
-                busy: s.busy,
-                running: s.running,
+                busy: busy,
                 onTap: () {
                   HapticFeedback.mediumImpact();
                   s.running ? s.stop() : s.start();
@@ -174,8 +235,8 @@ class _StatusCard extends StatelessWidget {
               Expanded(
                 child: _kv(
                   context,
-                  '收 / 发 数据帧',
-                  connected ? '${s.stats!.recv} / ${s.stats!.sent}' : '—',
+                  '节点',
+                  '${nodeFlag(node.name)} ${node.name.isEmpty ? host : node.name}',
                 ),
               ),
             ],
@@ -205,80 +266,79 @@ Widget _kv(BuildContext context, String label, String value) {
   );
 }
 
-String _fmtDuration(Duration d) {
-  String two(int v) => v.toString().padLeft(2, '0');
-  final h = d.inHours;
-  final m = d.inMinutes % 60;
-  final s = d.inSeconds % 60;
-  return '${two(h)}:${two(m)}:${two(s)}';
-}
-
+/// The big round switch of the status card.
 class _SwitchButton extends StatelessWidget {
   final bool connected;
   final bool busy;
-  final bool running;
   final VoidCallback onTap;
   const _SwitchButton({
     required this.connected,
     required this.busy,
-    required this.running,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final accent = YamabikoColors.green;
-    final label = connected ? '点此断开' : (running ? '连接中…' : '点此启动');
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: busy ? null : onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              color: accent,
-              shape: BoxShape.circle,
-              boxShadow: [
-                BoxShadow(
-                  color: accent.withValues(alpha: 0.38),
-                  blurRadius: 18,
-                  spreadRadius: 1,
-                  offset: const Offset(0, 6),
+      child: Container(
+        width: 58,
+        height: 58,
+        decoration: BoxDecoration(
+          color: accent,
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+              color: accent.withValues(alpha: 0.38),
+              blurRadius: 18,
+              spreadRadius: 1,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: busy
+            ? const Padding(
+                padding: EdgeInsets.all(18),
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: Colors.white,
                 ),
-              ],
-            ),
-            child: busy
-                ? const Padding(
-                    padding: EdgeInsets.all(17),
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : Icon(
-                    running ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                    color: Colors.white,
-                    size: 32,
-                  ),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w600,
-              color: accent,
-            ),
-          ),
-        ],
+              )
+            : Icon(
+                connected ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                color: Colors.white,
+                size: 32,
+              ),
       ),
     );
   }
 }
 
+String _hostOf(String server) {
+  final i = server.lastIndexOf(':');
+  return i > 0 ? server.substring(0, i) : server;
+}
+
+String _qualityOf(double rttMs) {
+  if (rttMs <= 80) return '优秀';
+  if (rttMs <= 150) return '良好';
+  if (rttMs <= 250) return '普通';
+  return '较差';
+}
+
+String _fmtDuration(Duration d) {
+  final h = d.inHours;
+  final m = d.inMinutes.remainder(60);
+  final sec = d.inSeconds.remainder(60);
+  if (h > 0) return '$h时${m.toString().padLeft(2, '0')}分';
+  if (m > 0) return '$m分${sec.toString().padLeft(2, '0')}秒';
+  return '$sec 秒';
+}
+
+/// The last start error and the way into the core's log, shown under the
+/// status card.
 class _ErrorCard extends StatelessWidget {
   final String text;
   const _ErrorCard({required this.text});
@@ -287,11 +347,18 @@ class _ErrorCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.error_outline, size: 18, color: YamabikoColors.red),
+          const Padding(
+            padding: EdgeInsets.only(top: 2),
+            child: Icon(
+              Icons.error_outline,
+              size: 18,
+              color: YamabikoColors.red,
+            ),
+          ),
           const SizedBox(width: 8),
           Expanded(
             child: Text(
@@ -303,153 +370,452 @@ class _ErrorCard extends StatelessWidget {
               ),
             ),
           ),
+          TextButton(
+            onPressed: () {
+              Navigator.of(
+                context,
+              ).push(MaterialPageRoute<void>(builder: (_) => const LogsPage()));
+            },
+            child: const Text('查看核心日志'),
+          ),
         ],
       ),
     );
   }
 }
 
-class _StatsCard extends StatelessWidget {
+/// 网络速度: ↑ 上传 / ↓ 下载, each with its running total and a sparkline of
+/// the last 60 seconds of samples.
+class _SpeedCard extends StatelessWidget {
   final AppState s;
-  const _StatsCard({required this.s});
+  const _SpeedCard({required this.s});
 
   @override
   Widget build(BuildContext context) {
-    final st = s.stats;
-    final live = s.isConnected && st != null;
+    final hist = s.downHistory;
+    final recent = hist.length > 60 ? hist.sublist(hist.length - 60) : hist;
+    final upRecent = s.upHistory.length > 60
+        ? s.upHistory.sublist(s.upHistory.length - 60)
+        : s.upHistory;
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return AppCard(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SectionHeader('实时计数', trailing: live ? '0.5 秒刷新' : '未运行'),
-          const SizedBox(height: 12),
-          if (!live)
-            Text(
-              '启动后这里显示 Rust 核心的计数：流层帧、TCP 流、TUN 数据包。',
-              style: TextStyle(
-                fontSize: 13,
-                color: YamabikoColors.muted(context),
-              ),
-            )
-          else
-            LayoutBuilder(
-              builder: (context, box) {
-                final w = (box.maxWidth - 10) / 2;
-                final tiles = <Widget>[
-                  MetricTile(
-                    'TCP 流',
-                    value: '${st.flows}',
-                    sub: 'smoltcp 终结的连接',
-                  ),
-                  MetricTile(
-                    'TCP 入包',
-                    value: '${st.tcpIn}',
-                    sub: '来自 TUN 的 IPv4 TCP',
-                  ),
-                  MetricTile(
-                    '流层帧 收/发',
-                    value: '${st.sfrx} / ${st.sfx}',
-                    sub: 'STREAM 0x0f 通道',
-                    highlight: true,
-                  ),
-                  MetricTile(
-                    'TUN 入/出',
-                    value: '${st.tunIn} / ${st.tunOut}',
-                    sub: '裸 IP 包（UDP/DNS 等）',
-                  ),
-                  MetricTile(
-                    '数据帧 发/收',
-                    value: '${st.sent} / ${st.recv}',
-                    sub: 'DATA 帧（裸 IP）',
-                  ),
-                  MetricTile(
-                    'IPv6 跳过',
-                    value: '${st.v6}',
-                    sub: '服务端 TUN 仅 IPv4',
-                  ),
-                ];
-                return Wrap(
-                  spacing: 10,
-                  runSpacing: 10,
-                  children: [
-                    for (final t in tiles) SizedBox(width: w, child: t),
-                  ],
-                );
-              },
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _NoNodeCard extends StatelessWidget {
-  final VoidCallback onOpenSettings;
-  const _NoNodeCard({required this.onOpenSettings});
-
-  @override
-  Widget build(BuildContext context) {
-    return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-      child: Row(
-        children: [
-          const Icon(
-            Icons.wifi_tethering_error_rounded,
-            size: 18,
-            color: YamabikoColors.orange,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '还没有添加节点',
-              style: TextStyle(
-                fontSize: 13,
-                color: YamabikoColors.muted(context),
-              ),
-            ),
-          ),
-          TextButton(onPressed: onOpenSettings, child: const Text('去节点')),
-        ],
-      ),
-    );
-  }
-}
-
-class _CoreCard extends StatelessWidget {
-  const _CoreCard();
-
-  @override
-  Widget build(BuildContext context) {
-    return AppCard(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Icon(Icons.memory, size: 18, color: YamabikoColors.green),
-              const SizedBox(width: 8),
-              const Text(
-                'Rust 核心',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+              Icon(
+                Icons.swap_vert,
+                size: 18,
+                color: YamabikoColors.muted(context),
               ),
-              const Spacer(),
+              const SizedBox(width: 6),
+              const Text(
+                '网络速度',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _SpeedMini(
+                  label: '↑ 上传',
+                  kbps: s.upKbps,
+                  total: formatBytes(s.totalBytesUp),
+                  points: upRecent,
+                  color: dark
+                      ? const Color(0xFFB9BEC6)
+                      : const Color(0xFF6B7280),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _SpeedMini(
+                  label: '↓ 下载',
+                  kbps: s.downKbps,
+                  total: formatBytes(s.totalBytesDown),
+                  points: recent,
+                  color: YamabikoColors.green,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SpeedMini extends StatelessWidget {
+  final String label;
+  final double kbps;
+  final String total;
+  final List<double> points;
+  final Color color;
+  const _SpeedMini({
+    required this.label,
+    required this.kbps,
+    required this.total,
+    required this.points,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final rate = _fmtRate(kbps).split(' ');
+    final num = rate.first;
+    final unit = rate.length > 1 ? rate[1] : '';
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      decoration: BoxDecoration(
+        color: dark ? YamabikoColors.tileDark : YamabikoColors.tile,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: YamabikoColors.muted(context),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
               Text(
-                'crates/yamabiko-android',
+                num,
+                style: const TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5,
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                unit,
                 style: TextStyle(
-                  fontSize: 11,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
                   color: YamabikoColors.muted(context),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 2),
           Text(
-            'GCM 会话 · 混合 PQ 的 QUIC-look 握手 · 流层（BBR / FEC）承载 TCP · 裸 IP 走 DATA 帧',
+            '累计 $total',
             style: TextStyle(
-              fontSize: 12,
-              height: 1.5,
+              fontSize: 11,
               color: YamabikoColors.muted(context),
+            ),
+          ),
+          const SizedBox(height: 6),
+          SizedBox(
+            height: 26,
+            width: double.infinity,
+            child: CustomPaint(painter: _SparkPainter(points, color)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+String _fmtRate(double kbps) {
+  if (kbps >= 1024) return '${(kbps / 1024).toStringAsFixed(1)} MB/s';
+  if (kbps >= 10) return '${kbps.round()} KB/s';
+  return '${kbps.toStringAsFixed(1)} KB/s';
+}
+
+class _SparkPainter extends CustomPainter {
+  final List<double> points;
+  final Color color;
+  const _SparkPainter(this.points, this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (points.length < 2) return;
+    var maxV = 0.0;
+    for (final v in points) {
+      if (v > maxV) maxV = v;
+    }
+    final n = points.length;
+    final line = Path();
+    for (var i = 0; i < n; i++) {
+      final x = size.width * i / (n - 1);
+      final y = maxV <= 0 ? size.height : size.height * (1 - points[i] / maxV);
+      if (i == 0) {
+        line.moveTo(x, y);
+      } else {
+        line.lineTo(x, y);
+      }
+    }
+    final fill = Path.from(line)
+      ..lineTo(size.width, size.height)
+      ..lineTo(0, size.height)
+      ..close();
+    canvas.drawPath(fill, Paint()..color = color.withValues(alpha: 0.14));
+    canvas.drawPath(
+      line,
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SparkPainter old) =>
+      old.color != color || old.points != points;
+}
+
+/// The row that opens 链路详情 — the counters and the loss / FEC card — a
+/// line of summary stays on the row while it is folded.
+class _DetailsToggle extends StatelessWidget {
+  final bool open;
+  final String summary;
+  final VoidCallback onTap;
+  const _DetailsToggle({
+    required this.open,
+    required this.summary,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AppCard(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        child: Row(
+          children: [
+            Icon(Icons.tune, size: 18, color: YamabikoColors.muted(context)),
+            const SizedBox(width: 8),
+            const Text(
+              '链路详情',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+            ),
+            const Spacer(),
+            Text(
+              summary,
+              style: TextStyle(
+                fontSize: 12,
+                color: YamabikoColors.muted(context),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Icon(
+              open ? Icons.expand_less : Icons.expand_more,
+              size: 20,
+              color: YamabikoColors.muted(context),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatsRow extends StatelessWidget {
+  final AppState s;
+  const _StatsRow({required this.s});
+
+  @override
+  Widget build(BuildContext context) {
+    final st = s.isConnected ? s.stats : null;
+    final on = s.isConnected;
+    final link = st != null && st.hasLink;
+    final latency = link ? '${st.rttMs.toStringAsFixed(0)} ms' : '-- ms';
+    final latencySub = link
+        ? '最低 ${st.minRttMs.toStringAsFixed(0)} ms'
+        : (on ? '最低 -- ms' : '等待测速…');
+    final channel = link ? st.transportChannel : '--';
+    final down = st != null ? formatBytes(s.totalBytesDown) : '0 B';
+    final up = st != null ? formatBytes(s.totalBytesUp) : '0 B';
+    final downSub = st != null ? 'FEC 补回 ${formatCount(st.rebuilt)} 包' : '未运行';
+    final upSub = st != null ? '运行 ${s.uptime?.inSeconds ?? 0}s' : '未运行';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Expanded(child: _statTile(context, '当前延迟', latency, latencySub)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _statTile(context, '传输通道', channel, '流层 · BBR / FEC'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(child: _statTile(context, '累计下行', down, downSub)),
+              const SizedBox(width: 12),
+              Expanded(child: _statTile(context, '累计上行', up, upSub)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+Widget _statTile(BuildContext context, String label, String value, String sub) {
+  return AppCard(
+    margin: EdgeInsets.zero,
+    padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyle(fontSize: 12, color: YamabikoColors.muted(context)),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          value,
+          style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          sub,
+          style: TextStyle(fontSize: 11, color: YamabikoColors.muted(context)),
+        ),
+      ],
+    ),
+  );
+}
+
+/// 抗丢包成效: the residual loss after FEC, the FEC-built share, and the
+/// link-health grade strip.
+class _LossCard extends StatelessWidget {
+  final AppState s;
+  const _LossCard({required this.s});
+
+  @override
+  Widget build(BuildContext context) {
+    final st = s.isConnected ? s.stats : null;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final link = st != null && st.hasLink;
+
+    final lossText = link ? '${st.lossPct.toStringAsFixed(2)}%' : '--';
+    final deliveredPkts = st == null
+        ? 0
+        : (st.sentPkts - st.lost).clamp(0, 1 << 40);
+    final recoveredPct = (st != null && deliveredPkts > 0)
+        ? (st.rebuilt * 100 / deliveredPkts).clamp(0.0, 100.0)
+        : 0.0;
+    final recovered = st != null ? '${recoveredPct.toStringAsFixed(1)}%' : '--';
+    final residualPct = ((st?.lossPct ?? 0) - recoveredPct).clamp(0.0, 100.0);
+    final residual = st != null ? '${residualPct.toStringAsFixed(2)}%' : '--';
+    final residualOk = st != null && residualPct <= 0.1;
+
+    final String note;
+    if (st == null) {
+      note = '未连接';
+    } else {
+      note = '累计 ${formatCount(st.rebuilt)}/${formatCount(deliveredPkts)}';
+    }
+    final score = st != null ? '${st.score} 分' : '-- 分';
+    final grade = st != null ? st.grade : '-';
+    final stripRight = st != null
+        ? '链路健康 · 抖动 +${st.jitterMs} ms'
+        : '连接后实时评估链路质量';
+
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionHeader('抗丢包成效', trailing: note),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: MetricTile('公网丢包', value: lossText, sub: '下行恢复前'),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: MetricTile(
+                  'FEC 补回',
+                  value: recovered,
+                  sub: '${st == null ? '--' : formatCount(st.rebuilt)} 包',
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: MetricTile(
+                  '应用层残余',
+                  value: residual,
+                  sub: '目标 ≤ 0.1%',
+                  highlight: residualOk,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            decoration: BoxDecoration(
+              color: dark ? YamabikoColors.tileDark : YamabikoColors.tile,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 26,
+                  height: 26,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: st != null
+                        ? (dark
+                              ? const Color(0xFF17301F)
+                              : YamabikoColors.greenSoft)
+                        : (dark
+                              ? YamabikoColors.tileDark
+                              : YamabikoColors.tile),
+                    borderRadius: BorderRadius.circular(7),
+                  ),
+                  child: Text(
+                    grade,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: st != null
+                          ? YamabikoColors.green
+                          : YamabikoColors.muted(context),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  score,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
+                  ),
+                ),
+                const Spacer(),
+                Flexible(
+                  child: Text(
+                    stripRight,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: YamabikoColors.muted(context),
+                    ),
+                    textAlign: TextAlign.right,
+                  ),
+                ),
+              ],
             ),
           ),
         ],

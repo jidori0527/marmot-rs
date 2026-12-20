@@ -1,12 +1,14 @@
 // Yamabiko Rust — application state.
 //
 // One ChangeNotifier the UI listens to: preferences (palette, theme), the
-// saved nodes and which one is active, and the connection — a Kotlin
-// VpnService driving the Rust core (crates/yamabiko-android). The counters
-// come from the core as one JSON string (RustTunnel.nativeStats).
+// saved nodes and which one is active, the per-app routing choice, and the
+// connection — a Kotlin VpnService driving the Rust core
+// (crates/yamabiko-android). The counters and the link statistics come from
+// the core as one JSON string (RustTunnel.nativeStats).
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -52,9 +54,65 @@ class NodeConfig {
       sni: rawSni.isEmpty ? 'www.cloudflare.com' : rawSni,
     );
   }
+
+  /// The share link for this node (the reverse of [parseLink]).
+  String toLink() {
+    final i = server.lastIndexOf(':');
+    final host = i > 0
+        ? server.substring(0, i).replaceAll('[', '').replaceAll(']', '')
+        : server;
+    final port = i > 0 ? int.tryParse(server.substring(i + 1)) : null;
+    final q = <String, String>{};
+    if (sni.isNotEmpty && sni != 'www.cloudflare.com') q['sni'] = sni;
+    return Uri(
+      scheme: 'tsubasa',
+      userInfo: Uri.encodeComponent(password),
+      host: host,
+      port: port,
+      queryParameters: q.isEmpty ? null : q,
+      fragment: name,
+    ).toString();
+  }
+
+  /// Parses `tsubasa://密钥@主机:端口?obfs=quic&hop=15000-15999&sni=域名#名称`.
+  /// Parameters the Rust core does not honour yet (obfs / hop / paths) are
+  /// accepted and ignored; `sni` and the name are kept.
+  static NodeConfig? parseLink(String raw, {String id = ''}) {
+    final s = raw.trim();
+    if (s.isEmpty || !s.toLowerCase().startsWith('tsubasa://')) return null;
+    final u = Uri.tryParse(s);
+    if (u == null || u.scheme.toLowerCase() != 'tsubasa') return null;
+    if (u.host.isEmpty || !u.hasPort) return null;
+    var pw = u.userInfo;
+    try {
+      pw = Uri.decodeComponent(pw);
+    } catch (_) {}
+    String name;
+    try {
+      name = Uri.decodeComponent(u.fragment).trim();
+    } catch (_) {
+      name = u.fragment.trim();
+    }
+    final host = u.host.contains(':') ? '[${u.host}]' : u.host;
+    final sni = (u.queryParameters['sni'] ?? '').trim();
+    return NodeConfig(
+      id: id,
+      name: name.isEmpty ? u.host : name,
+      server: '$host:${u.port}',
+      password: pw,
+      sni: sni.isEmpty ? 'www.cloudflare.com' : sni,
+    );
+  }
 }
 
-/// One sample of the native core's counters.
+/// One app in the 分应用代理 list.
+class AppEntry {
+  final String package;
+  final String label;
+  const AppEntry(this.package, this.label);
+}
+
+/// One sample of the native core's counters and link statistics.
 class RustStats {
   final bool up;
   final String session;
@@ -73,6 +131,18 @@ class RustStats {
   final int sfrxBytes;
   final int rawTxBytes;
   final int rawRxBytes;
+  final int rttUs;
+  final int minRttUs;
+  final int lossPm; // loss × 1000 (0..1000)
+  final int cwnd;
+  final int sentPkts;
+  final int delivered;
+  final int lost;
+  final int rebuilt;
+  final int repaired;
+  final int repairs;
+  final int bw;
+  final String cc;
   final String err;
 
   const RustStats({
@@ -93,6 +163,18 @@ class RustStats {
     required this.sfrxBytes,
     required this.rawTxBytes,
     required this.rawRxBytes,
+    required this.rttUs,
+    required this.minRttUs,
+    required this.lossPm,
+    required this.cwnd,
+    required this.sentPkts,
+    required this.delivered,
+    required this.lost,
+    required this.rebuilt,
+    required this.repaired,
+    required this.repairs,
+    required this.bw,
+    required this.cc,
     required this.err,
   });
 
@@ -119,12 +201,52 @@ class RustStats {
         sfrxBytes: n('sfrx_bytes'),
         rawTxBytes: n('raw_tx_bytes'),
         rawRxBytes: n('raw_rx_bytes'),
+        rttUs: n('rtt_us'),
+        minRttUs: n('min_rtt_us'),
+        lossPm: n('loss_pm'),
+        cwnd: n('cwnd'),
+        sentPkts: n('sent_pkts'),
+        delivered: n('delivered'),
+        lost: n('lost'),
+        rebuilt: n('rebuilt'),
+        repaired: n('repaired'),
+        repairs: n('repairs'),
+        bw: n('bw'),
+        cc: (m['cc'] as String?) ?? '',
         err: (m['err'] as String?) ?? '',
       );
     } catch (_) {
       return null;
     }
   }
+
+  double get rttMs => rttUs / 1000.0;
+  double get minRttMs => minRttUs / 1000.0;
+  double get lossPct => lossPm / 10.0;
+  int get jitterMs => (rttMs - minRttMs).clamp(0, 99999).round();
+  bool get hasLink => rttUs > 0;
+
+  /// 0..100 link-quality score from residual loss and RTT (same curve as the
+  /// trial client's dashboard): lower loss and lower RTT score higher.
+  int get score {
+    if (lossPct <= 0 && rttMs <= 0) return 0;
+    final lossPart = (1 - (lossPct / 5.0)).clamp(0.0, 1.0);
+    final rttPart = (1 - (rttMs / 400.0)).clamp(0.0, 1.0);
+    return ((0.6 * lossPart + 0.4 * rttPart) * 100).clamp(0, 100).round();
+  }
+
+  String get grade {
+    final s = score;
+    if (s >= 90) return 'A';
+    if (s >= 80) return 'B';
+    if (s >= 70) return 'C';
+    if (s >= 60) return 'D';
+    return 'E';
+  }
+
+  /// The wire protocol and the stream congestion control: UDP carries the
+  /// look/stream packets, BBR drives the stream layer.
+  String get transportChannel => 'UDP+BBR';
 }
 
 class AppState extends ChangeNotifier {
@@ -140,6 +262,7 @@ class AppState extends ChangeNotifier {
   // Nodes.
   final List<NodeConfig> nodes = [];
   String activeNodeId = '';
+  final Map<String, int> latency = {}; // server → ms of a TCP connect probe
 
   NodeConfig? get activeNode {
     for (final n in nodes) {
@@ -151,12 +274,22 @@ class AppState extends ChangeNotifier {
   String get server => activeNode?.server ?? '';
   String get sni => activeNode?.sni ?? 'www.cloudflare.com';
 
+  // Per-app routing (分应用代理).
+  String perAppMode = 'off'; // off | allow | block
+  List<String> perApp = [];
+
+  // Subscription (订阅): a URL that serves tsubasa:// links.
+  String subUrl = '';
+  List<String> subNodeIds = [];
+  String subUpdated = '';
+
   // Connection.
   bool running = false;
   bool busy = false;
   String lastError = '';
   RustStats? stats;
   DateTime? since;
+  String logBuf = '';
 
   // Speed history (KB/s), one sample per poll; the chart takes the tail.
   final List<double> downHistory = [];
@@ -171,11 +304,18 @@ class AppState extends ChangeNotifier {
   bool _foreground = true;
 
   bool get isConnected => running && (stats?.up ?? false);
+  int get totalBytesUp => stats?.txBytes ?? 0;
+  int get totalBytesDown => stats?.rxBytes ?? 0;
 
   Future<void> load() async {
     final sp = await SharedPreferences.getInstance();
     themeMode = sp.getString('theme') ?? 'auto';
     palette = sp.getString('palette') ?? 'nozomi';
+    perAppMode = sp.getString('per_app_mode') ?? 'off';
+    perApp = sp.getStringList('per_app') ?? [];
+    subUrl = sp.getString('sub_url') ?? '';
+    subNodeIds = sp.getStringList('sub_nodes') ?? [];
+    subUpdated = sp.getString('sub_updated') ?? '';
 
     nodes.clear();
     final rawNodes = sp.getString('nodes');
@@ -251,6 +391,150 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setPerAppMode(String v) async {
+    if (perAppMode == v) return;
+    perAppMode = v;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('per_app_mode', v);
+  }
+
+  Future<void> setPerApp(List<String> packages) async {
+    perApp = List<String>.from(packages);
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setStringList('per_app', perApp);
+  }
+
+  /// The launchable apps on the device, for the 分应用代理 list.
+  Future<List<AppEntry>> listApps() async {
+    try {
+      final raw = await _ch.invokeMethod<List<dynamic>>('listApps');
+      if (raw == null) return [];
+      return [
+        for (final e in raw)
+          if (e is Map)
+            AppEntry(
+              (e['package'] ?? '').toString(),
+              (e['label'] ?? '').toString(),
+            ),
+      ].where((a) => a.package.isNotEmpty).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// The core's recent log lines (ring buffer in Rust).
+  Future<void> pullLogs() async {
+    try {
+      logBuf = await _ch.invokeMethod<String>('logs') ?? '';
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  /// Fetches the subscription at [url] and replaces the nodes the last
+  /// subscription gave; nodes added by hand stay. Returns '' on success, a
+  /// message otherwise.
+  Future<String> updateSubscription(String url) async {
+    final u = url.trim();
+    if (u.isEmpty) return '订阅链接为空';
+    final Uri uri;
+    try {
+      uri = Uri.parse(u);
+    } catch (_) {
+      return '订阅链接无效';
+    }
+    if (uri.scheme != 'http' && uri.scheme != 'https') {
+      return '订阅链接需要 http(s)://';
+    }
+    String text;
+    try {
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 15);
+      try {
+        final req = await client
+            .getUrl(uri)
+            .timeout(const Duration(seconds: 20));
+        req.headers.set('User-Agent', 'yamabiko-rust');
+        final resp = await req.close().timeout(const Duration(seconds: 20));
+        if (resp.statusCode != 200) {
+          return '订阅服务器返回 ${resp.statusCode}';
+        }
+        text = await resp
+            .transform(utf8.decoder)
+            .join()
+            .timeout(const Duration(seconds: 20));
+      } finally {
+        client.close(force: true);
+      }
+    } catch (e) {
+      return '订阅更新失败：$e';
+    }
+
+    final parsed = parseSubscriptionText(text);
+    if (parsed.isEmpty) return '订阅里没有 tsubasa:// 节点';
+
+    final fresh = <NodeConfig>[];
+    final seen = <String>{};
+    for (final n in parsed) {
+      final key = '${n.server}|${n.password}';
+      if (seen.add(key)) fresh.add(n);
+    }
+    final oldIds = subNodeIds.toSet();
+    nodes.removeWhere((n) => oldIds.contains(n.id));
+    // _newNodeId uses the clock; make sure no two share the same id.
+    final used = <String>{};
+    for (final n in fresh) {
+      var id = _newNodeId();
+      var k = 0;
+      while (!used.add(id)) {
+        id = '${n.id}-${++k}';
+      }
+      n.id = id;
+      nodes.add(n);
+    }
+    subNodeIds = [for (final n in fresh) n.id];
+    if (activeNodeId.isEmpty && nodes.isNotEmpty) {
+      activeNodeId = nodes.first.id;
+    } else if (!nodes.any((n) => n.id == activeNodeId) && nodes.isNotEmpty) {
+      activeNodeId = nodes.first.id;
+    }
+    subUrl = u;
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    subUpdated =
+        '${now.year}-${two(now.month)}-${two(now.day)} ${two(now.hour)}:${two(now.minute)}';
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('sub_url', subUrl);
+    await sp.setStringList('sub_nodes', subNodeIds);
+    await sp.setString('sub_updated', subUpdated);
+    await _persistNodes();
+    notifyListeners();
+    return '';
+  }
+
+  /// The nodes a subscription body holds: plain or base64-wrapped tsubasa://
+  /// links, one per line; other lines are skipped.
+  static List<NodeConfig> parseSubscriptionText(String text) {
+    var body = text.trim();
+    if (!body.contains('tsubasa://')) {
+      try {
+        final dec = utf8.decode(
+          base64Decode(body.replaceAll(RegExp(r'\s+'), '')),
+        );
+        if (dec.contains('tsubasa://')) body = dec;
+      } catch (_) {}
+    }
+    final out = <NodeConfig>[];
+    for (final line in body.split(RegExp(r'\r?\n'))) {
+      final t = line.trim();
+      if (!t.startsWith('tsubasa://')) continue;
+      final n = NodeConfig.parseLink(t);
+      if (n != null) out.add(n);
+    }
+    return out;
+  }
+
   String _newNodeId() => 'node-${DateTime.now().millisecondsSinceEpoch}';
 
   Future<NodeConfig> addNode({
@@ -267,6 +551,16 @@ class AppState extends ChangeNotifier {
       password: password.trim(),
       sni: sn.isEmpty ? 'www.cloudflare.com' : sn,
     );
+    nodes.add(n);
+    if (activeNodeId.isEmpty) activeNodeId = n.id;
+    await _persistNodes();
+    notifyListeners();
+    return n;
+  }
+
+  /// Adds an already-built node (import / subscription).
+  Future<NodeConfig> addParsedNode(NodeConfig n) async {
+    n.id = _newNodeId();
     nodes.add(n);
     if (activeNodeId.isEmpty) activeNodeId = n.id;
     await _persistNodes();
@@ -307,11 +601,37 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// TCP connect round-trip to every node's server (direct — the app itself
+  /// is never inside the tunnel).
+  Future<void> probeLatencies() async {
+    for (final n in nodes) {
+      final i = n.server.lastIndexOf(':');
+      if (i <= 0) continue;
+      final host = n.server.substring(0, i);
+      final port = int.tryParse(n.server.substring(i + 1));
+      if (port == null) continue;
+      try {
+        final sw = Stopwatch()..start();
+        final sock = await Socket.connect(
+          host,
+          port,
+          timeout: const Duration(seconds: 3),
+        );
+        sw.stop();
+        sock.destroy();
+        latency[n.server] = sw.elapsedMilliseconds;
+      } catch (_) {
+        latency[n.server] = -1;
+      }
+      notifyListeners();
+    }
+  }
+
   Future<void> start() async {
     if (busy || running) return;
     final node = activeNode;
     if (node == null || node.server.isEmpty || node.password.isEmpty) {
-      lastError = '先去「节点」里填好服务器和密码';
+      lastError = '先去「代理」里填好服务器和密码';
       notifyListeners();
       return;
     }
@@ -325,6 +645,8 @@ class AppState extends ChangeNotifier {
         'server': node.server,
         'password': node.password,
         'sni': node.sni,
+        'perAppMode': perAppMode,
+        'perApp': perAppMode == 'off' ? <String>[] : perApp,
       });
       if (ok == true) {
         running = true;

@@ -6,13 +6,15 @@
 
 ## 截图
 
-| 仪表盘 | 流量 |
+| 仪表盘 | 链路详情 |
 |---|---|
-| ![仪表盘](docs/screens/dashboard.png) | ![流量](docs/screens/traffic.png) |
-| **节点** | **设置** |
-| ![节点](docs/screens/nodes.png) | ![设置](docs/screens/settings.png) |
-| **设计参数** | |
-| ![设计参数](docs/screens/design.png) | |
+| ![仪表盘](docs/screens/dashboard.png) | ![链路详情](docs/screens/details.png) |
+| **流量** | **代理** |
+| ![流量](docs/screens/traffic.png) | ![代理](docs/screens/nodes.png) |
+| **设置** | **分应用代理** |
+| ![设置](docs/screens/settings.png) | ![分应用代理](docs/screens/per_app.png) |
+| **诊断日志** | **设计参数** |
+| ![诊断日志](docs/screens/logs.png) | ![设计参数](docs/screens/design.png) |
 
 （README 截图里的节点地址已打码。）
 
@@ -39,15 +41,27 @@
   - [x] 设备端 TCP 走 stream 层：`netstack.rs`（smoltcp 0.12 AnyIP；按「目标 ip:port」listen）
   - [x] 模拟器实测：Chrome 经隧道加载 example.com；TCP 由 stream 帧承载（`sfx/sfrx > 0`）
 - **M3 UI**（`flutter/yamabiko_rs`，Flutter 3.50）
-  - [x] 仪表盘：状态、开关、会话、运行时长、Rust 核心实时计数（0.5 s 轮询 `nativeStats`）
-  - [x] 流量页：本次会话字节（TUN 入 / 出）、实时速度（0.5 s 采样折线 + 最近 60 秒）、
-        去向（流层 STREAM / 裸 IP DATA / TUN 包 / TCP 流 / IPv6 跳过）
-  - [x] 节点页：多节点列表、选中、添加 / 编辑 / 删除（SharedPreferences JSON；旧单节点配置自动迁移）
-  - [x] 设置：主题 / 调色板、设计参数页（圆角 / 间距 / 字号 / 玻璃材质 / 模糊 / 阴影 / 恢复默认）、
-        检查更新（GitHub Releases，经 `openUrl` 走系统浏览器）
-  - [x] 模拟器实测：App 里点启动 → look 握手 → Chrome 经隧道加载 example.com / neverssl；
-        流量页计数与速度折线跳动；切节点、增删节点、切换玻璃材质与恢复默认均正常
-  - [ ] 分流（规则 / 全局 / 按应用）与域名 · 应用排行 —— 核心侧还没有这些统计
+  - [x] 底部 4 tab：仪表盘 / 流量 / 代理 / 设置；外观对齐 trial（见 `docs/PARITY.md`）
+  - [x] 仪表盘：状态卡片（状态、主机、质量 chip、圆形开关、运行时长、节点）、
+        网络速度（↑/↓ 速率、累计、60 秒折线）、链路详情（当前延迟 / 传输通道 / 累计、
+        抗丢包成效：公网丢包 / FEC 补回 / 应用层残余 / 等级分）、错误卡片 → 核心日志
+  - [x] 流量页：本次会话字节（TUN 入 / 出）、实时速度折线、去向构成
+  - [x] 代理页（节点）：搜索、已保存计数、选中、左滑删除、复制 `tsubasa://` 链接、
+        编辑参数、添加菜单（导入链接 / 订阅链接 / 手动添加）
+  - [x] 导入页（`tsubasa://` 解析 + 剪贴板）、订阅页（直链或 base64 列表，
+        替换上次订阅节点）、节点编辑（名称 / 服务器 / 密码 / look SNI）
+  - [x] 设置：外观与主题（自动/浅色/深色、7 调色板）、分应用代理、诊断日志、设计参数、
+        检查更新（GitHub Releases → 系统浏览器）
+  - [x] 分应用代理：不启用 / 仅选中 / 排除选中，应用列表来自 `listApps`，
+        经 VpnService `addAllowedApplication` / `addDisallowedApplication` 生效（重连后）
+  - [x] Rust 核心补充：流层链路统计（`rtt_us / min_rtt_us / loss_pm / cwnd / sent_pkts /
+        delivered / lost / rebuilt / repaired / repairs / bw / cc`）与 400 行日志环（JNI `nativeLogs`）
+  - [x] 模拟器实测：启动 → look → Chrome 加载 example.org / neverssl；设置「排除选中」浏览器后
+        重连，浏览器流量不再进隧道；切「仅选中」浏览器后重连，浏览器流量经流层（`sfx>0`）；
+        订阅链接更新/重复更新不重复；导入 tsubasa:// 链接、左滑删除；诊断日志页有内容
+  - [ ] 分流（规则 / 全局、域名规则、通道、规则包）、节点测速、多路径轨道、
+        流量账本（今日/7天/30天、域名排行、应用排行、时段分布、按天）、IP 归属查询、应用内更新下载
+        —— 逐项状态与原因见 [`docs/PARITY.md`](docs/PARITY.md)
 
 ## 构建 / 测试
 

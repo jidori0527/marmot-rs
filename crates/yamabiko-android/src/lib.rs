@@ -30,7 +30,20 @@ static S_SFX_BYTES: AtomicU64 = AtomicU64::new(0);
 static S_SFRX_BYTES: AtomicU64 = AtomicU64::new(0);
 static S_RAW_TX_BYTES: AtomicU64 = AtomicU64::new(0);
 static S_RAW_RX_BYTES: AtomicU64 = AtomicU64::new(0);
+static S_RTT_US: AtomicU64 = AtomicU64::new(0);
+static S_MIN_RTT_US: AtomicU64 = AtomicU64::new(0);
+static S_LOSS_PM: AtomicU64 = AtomicU64::new(0);
+static S_CWND: AtomicU64 = AtomicU64::new(0);
+static S_SENT_PKTS: AtomicU64 = AtomicU64::new(0);
+static S_DELIVERED: AtomicU64 = AtomicU64::new(0);
+static S_LOST: AtomicU64 = AtomicU64::new(0);
+static S_REBUILT: AtomicU64 = AtomicU64::new(0);
+static S_REPAIRED: AtomicU64 = AtomicU64::new(0);
+static S_REPAIRS: AtomicU64 = AtomicU64::new(0);
+static S_BW: AtomicU64 = AtomicU64::new(0);
+static S_CC_MODE: AtomicU64 = AtomicU64::new(0);
 static S_ERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static LOGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 fn set_err(e: String) {
     if let Ok(mut g) = S_ERR.lock() {
@@ -43,6 +56,8 @@ fn reset_stats() {
         &S_TUN_IN, &S_TUN_OUT, &S_V6, &S_TCP_IN, &S_FLOWS, &S_SFX, &S_SFRX, &S_SENT, &S_RECV,
         &S_TX_BYTES, &S_RX_BYTES, &S_SFX_BYTES, &S_SFRX_BYTES,
         &S_RAW_TX_BYTES, &S_RAW_RX_BYTES,
+        &S_RTT_US, &S_MIN_RTT_US, &S_LOSS_PM, &S_CWND, &S_SENT_PKTS, &S_DELIVERED,
+        &S_LOST, &S_REBUILT, &S_REPAIRED, &S_REPAIRS, &S_BW, &S_CC_MODE,
     ] {
         a.store(0, Ordering::Relaxed);
     }
@@ -50,6 +65,9 @@ fn reset_stats() {
     S_UP.store(false, Ordering::Relaxed);
     if let Ok(mut g) = S_ERR.lock() {
         *g = None;
+    }
+    if let Ok(mut g) = LOGS.lock() {
+        g.clear();
     }
 }
 
@@ -75,7 +93,7 @@ pub fn stats_json() -> String {
         .and_then(|g| g.clone())
         .unwrap_or_default();
     format!(
-        "{{\"up\":{},\"session\":\"{:08x}\",\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"err\":\"{}\"}}",
+        "{{\"up\":{},\"session\":\"{:08x}\",\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"err\":\"{}\"}}",
         S_UP.load(Ordering::Relaxed),
         S_SESSION.load(Ordering::Relaxed),
         S_TUN_IN.load(Ordering::Relaxed),
@@ -93,8 +111,45 @@ pub fn stats_json() -> String {
         S_SFRX_BYTES.load(Ordering::Relaxed),
         S_RAW_TX_BYTES.load(Ordering::Relaxed),
         S_RAW_RX_BYTES.load(Ordering::Relaxed),
+        S_RTT_US.load(Ordering::Relaxed),
+        S_MIN_RTT_US.load(Ordering::Relaxed),
+        S_LOSS_PM.load(Ordering::Relaxed),
+        S_CWND.load(Ordering::Relaxed),
+        S_SENT_PKTS.load(Ordering::Relaxed),
+        S_DELIVERED.load(Ordering::Relaxed),
+        S_LOST.load(Ordering::Relaxed),
+        S_REBUILT.load(Ordering::Relaxed),
+        S_REPAIRED.load(Ordering::Relaxed),
+        S_REPAIRS.load(Ordering::Relaxed),
+        S_BW.load(Ordering::Relaxed),
+        cc_name(S_CC_MODE.load(Ordering::Relaxed)),
         json_escape(&err)
     )
+}
+
+fn cc_name(v: u64) -> &'static str {
+    match v {
+        1 => "drain",
+        2 => "probeBW",
+        3 => "probeRTT",
+        _ => "startup",
+    }
+}
+
+pub fn logs_text() -> String {
+    match LOGS.lock() {
+        Ok(g) => g.join("\n"),
+        Err(_) => String::new(),
+    }
+}
+
+fn log_push(msg: &str) {
+    if let Ok(mut g) = LOGS.lock() {
+        if g.len() >= 400 {
+            g.remove(0);
+        }
+        g.push(msg.to_string());
+    }
 }
 
 pub struct Session {
@@ -108,6 +163,7 @@ fn log(msg: &str) {
     extern "C" {
         fn __android_log_write(prio: i32, tag: *const i8, text: *const i8) -> i32;
     }
+    log_push(msg);
     if let (Ok(t), Ok(m)) = (CString::new("YamabikoRust"), CString::new(msg)) {
         unsafe {
             __android_log_write(4, t.as_ptr() as *const i8, m.as_ptr() as *const i8);
@@ -117,6 +173,7 @@ fn log(msg: &str) {
 
 #[cfg(not(target_os = "android"))]
 fn log(msg: &str) {
+    log_push(msg);
     eprintln!("yamabiko-rust: {msg}");
 }
 
@@ -326,6 +383,24 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
         S_SFRX_BYTES.store(sfrx_bytes, Ordering::Relaxed);
         S_RAW_TX_BYTES.store(raw_tx_bytes, Ordering::Relaxed);
         S_RAW_RX_BYTES.store(raw_rx_bytes, Ordering::Relaxed);
+        {
+            let st = conn.stats();
+            S_RTT_US.store(st.srtt.as_micros() as u64, Ordering::Relaxed);
+            S_MIN_RTT_US.store(st.min_rtt.as_micros() as u64, Ordering::Relaxed);
+            let loss = if st.loss.is_finite() && st.loss > 0.0 { st.loss } else { 0.0 };
+            S_LOSS_PM.store((loss * 1000.0) as u64, Ordering::Relaxed);
+            S_CWND.store(st.cwnd as u64, Ordering::Relaxed);
+            S_SENT_PKTS.store(st.sent_packets, Ordering::Relaxed);
+            S_DELIVERED.store(st.delivered_bytes, Ordering::Relaxed);
+            S_LOST.store(st.lost, Ordering::Relaxed);
+            S_REBUILT.store(st.rebuilt, Ordering::Relaxed);
+            S_REPAIRED.store(st.repaired, Ordering::Relaxed);
+            S_REPAIRS.store(st.repairs, Ordering::Relaxed);
+            let bw = if st.bandwidth.is_finite() && st.bandwidth > 0.0 { st.bandwidth } else { 0.0 };
+            S_BW.store(bw as u64, Ordering::Relaxed);
+            let m = match st.mode { "drain" => 1, "probeBW" => 2, "probeRTT" => 3, _ => 0 };
+            S_CC_MODE.store(m, Ordering::Relaxed);
+        }
         tunnel.idle_tick(Duration::from_millis(0));
     }
     S_UP.store(false, Ordering::Relaxed);
@@ -373,6 +448,17 @@ mod jni_api {
         _class: JClass,
     ) -> jni::sys::jstring {
         match env.new_string(super::stats_json()) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeLogs(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jstring {
+        match env.new_string(super::logs_text()) {
             Ok(s) => s.into_raw(),
             Err(_) => std::ptr::null_mut(),
         }
