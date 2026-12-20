@@ -4,6 +4,7 @@
 
 use std::io;
 use std::net::UdpSocket;
+use std::os::fd::{AsRawFd, RawFd};
 use std::time::{Duration, Instant};
 
 use crate::crypto::Session;
@@ -20,6 +21,7 @@ pub struct Tunnel {
     seq: u32,
     pub sent: u64,
     pub recv: u64,
+    last_out: Instant,
 }
 
 impl Tunnel {
@@ -64,6 +66,7 @@ impl Tunnel {
                             seq: 0,
                             sent: 0,
                             recv: 0,
+                            last_out: Instant::now(),
                         });
                     }
                     Ok(None) => {}
@@ -95,7 +98,33 @@ impl Tunnel {
         }
         self.sock.send(&wire)?;
         self.sent += 1;
+        self.last_out = Instant::now();
         Ok(())
+    }
+
+    /// The UDP socket's descriptor, for a host that polls it beside a TUN fd.
+    pub fn raw_fd(&self) -> RawFd {
+        self.sock.as_raw_fd()
+    }
+
+    /// Send a bare KEEPALIVE under the session (sealed and shaped like DATA).
+    pub fn keepalive(&mut self) {
+        if let Ok(k) = self.session.seal(&frame::build_keepalive(0)) {
+            let mut wire = k;
+            if let Some(s) = &self.shaper {
+                wire = s.wrap(&wire);
+            }
+            let _ = self.sock.send(&wire);
+            self.last_out = Instant::now();
+        }
+    }
+
+    /// Call once a round: keeps the NAT binding of an idle tunnel alive by
+    /// sending a KEEPALIVE when nothing has gone out for a second.
+    pub fn idle_tick(&mut self, _wait: Duration) {
+        if self.last_out.elapsed() >= Duration::from_secs(1) {
+            self.keepalive();
+        }
     }
 
     /// Wait up to `wait` for the next wire datagram; return the IP packets it

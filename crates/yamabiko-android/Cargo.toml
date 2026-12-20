@@ -1,0 +1,15 @@
+[package]
+name = "yamabiko-android"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "yamabiko_android"
+crate-type = ["cdylib"]
+
+[dependencies]
+tsubasa-core = { path = "../tsubasa-core" }
+libc = "0.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
