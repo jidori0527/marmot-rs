@@ -18,6 +18,8 @@ class MainActivity : FlutterActivity() {
     private var pendingSplit = "rule"
     private var pendingTunAddr = ""
     private var pendingDomestic = "cn"
+    private var pendingPaths = 1
+    private var pendingRules = ""
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -33,6 +35,8 @@ class MainActivity : FlutterActivity() {
                         val split = call.argument<String>("split") ?: "rule"
                         val tunAddr = call.argument<String>("tunAddr") ?: ""
                         val domestic = call.argument<String>("domestic") ?: "cn"
+                        val paths = call.argument<Number>("paths")?.toInt() ?: 1
+                        val rules = call.argument<String>("rules") ?: ""
                         if (server.isEmpty() || password.isEmpty()) {
                             result.error("config", "server and password are required", null)
                             return@setMethodCallHandler
@@ -48,10 +52,12 @@ class MainActivity : FlutterActivity() {
                             pendingSplit = split
                             pendingTunAddr = tunAddr
                             pendingDomestic = domestic
+                            pendingPaths = paths
+                            pendingRules = rules
                             startActivityForResult(prepare, REQ_VPN)
                         } else {
                             result.success(
-                                startTunnel(server, password, sni, perAppMode, perApp, split, tunAddr, domestic)
+                                startTunnel(server, password, sni, perAppMode, perApp, split, tunAddr, domestic, paths, rules)
                             )
                         }
                     }
@@ -63,6 +69,24 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "vpnActive" -> result.success(YamabikoRustVpnService.isUp)
+                    "probe" -> {
+                        val ps = call.argument<String>("server") ?: ""
+                        val pp = call.argument<String>("password") ?: ""
+                        val pn = call.argument<String>("sni") ?: "www.cloudflare.com"
+                        Thread {
+                            val ms = RustTunnel.nativeProbe(ps, pp, pn)
+                            runOnUiThread { result.success(ms) }
+                        }.start()
+                    }
+                    "filesDir" -> result.success(filesDir.absolutePath)
+                    "tryName" -> {
+                        val tr = call.argument<String>("rules") ?: ""
+                        val th = call.argument<String>("host") ?: ""
+                        Thread {
+                            val out = RustTunnel.nativeTryName(tr, th)
+                            runOnUiThread { result.success(out) }
+                        }.start()
+                    }
                     "stats" -> result.success(RustTunnel.nativeStats())
                     "logs" -> result.success(RustTunnel.nativeLogs() ?: "")
                     "chnrouteInfo" -> result.success(RustTunnel.nativeChnrouteInfo() ?: "")
@@ -136,7 +160,9 @@ class MainActivity : FlutterActivity() {
         perApp: List<String> = emptyList(),
         split: String = "rule",
         tunAddr: String = "",
-        domestic: String = "cn"
+        domestic: String = "cn",
+        paths: Int = 1,
+        rules: String = ""
     ): Boolean {
         return try {
             startForegroundService(
@@ -149,6 +175,8 @@ class MainActivity : FlutterActivity() {
                     putExtra("split", split)
                     putExtra("tunAddr", tunAddr)
                     putExtra("domestic", domestic)
+                    putExtra("paths", paths.coerceIn(1, 8))
+                    putExtra("rules", rules)
                 }
             )
             true
@@ -167,7 +195,7 @@ class MainActivity : FlutterActivity() {
                 r?.success(
                     startTunnel(
                         pendingServer, pendingPassword, pendingSni, pendingPerAppMode, pendingPerApp,
-                        pendingSplit, pendingTunAddr, pendingDomestic
+                        pendingSplit, pendingTunAddr, pendingDomestic, pendingPaths, pendingRules
                     )
                 )
             } else {

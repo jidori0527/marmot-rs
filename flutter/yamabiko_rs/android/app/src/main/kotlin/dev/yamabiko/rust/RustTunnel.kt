@@ -14,8 +14,14 @@ object RustTunnel {
         sni: String,
         split: String,
         tunAddr: String,
-        domestic: String
+        domestic: String,
+        paths: Int,
+        rules: String
     ): Long
+
+    external fun nativeProbe(server: String, password: String, sni: String): Int
+
+    external fun nativeTryName(rules: String, host: String): String?
 
     /** Stop the loop and join its thread. */
     external fun nativeStop(handle: Long)

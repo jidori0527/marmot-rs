@@ -37,6 +37,8 @@
   - [x] 节点高级网络选项 v0.2.3（SNI / 端口跳跃 / 内网地址真生效；look / obfs / transport / paths / fec 随节点保存）+ 多路径轨道卡（单路径实时数据）
   - [x] 同步上游 300.04/300.05 v0.2.4：`countries.rs` 国家登记表（239 国 / 180,509 条）+ `route.domestic`（分流页「家乡国家」239 国选择 + 搜索）；IPv6 经隧道（`route.ipv6=tunnel`，smoltcp `proto-ipv6`，内网地址逗号叠 `fd09::2/64`，v6 TCP 走流层、其余裸 DATA）
   - [ ] 上游其余：域名规则 desk（DNS/SNI 嗅探）、DoH、探测（names.probe）、按地址拉取的规则包 / IP-CIDR 路由、-client-to-client
+  - [x] v0.2.5 续做：多路径 N 轨道（paths=4 实测 4/4 活跃）；首包嗅探（TLS SNI / HTTP Host / DNS-over-TCP）+ 显式域名/IP-CIDR 规则（直连/隧道/拦截）；规则包 10 列表下载与解析（`files/rules_pack.txt`，352,694 条 / 94 ms）；域名查询；流量账本（今日/7天/30天 + 直连）；IP 归属查询；QUIC-look 协议级延迟探测
+  - [ ] v0.2.5 仍未做：最近判定、通道/实时连接列表、DoH/names.probe、按地址自动拉规则包、-client-to-client、逐跳丢包、热切换、应用内安装更新、按域名/应用排行
   - [ ] 多路径核心（paths / PORTS / 端口跳跃切换 / pathSet）
 - **M2 Android**（`crates/yamabiko-android` + `android/`）
   - [x] 数据面：`tunnel.rs`（look 握手 + IP-in-DATA + keepalive）、CLI `--tunnel`

@@ -24,6 +24,7 @@ struct Args {
     stream: String,
     stream_echo: usize,
     tunnel: bool,
+    paths: usize,
 }
 
 fn parse_args() -> Args {
@@ -39,6 +40,7 @@ fn parse_args() -> Args {
         stream: String::new(),
         stream_echo: 0,
         tunnel: false,
+        paths: 1,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -60,6 +62,7 @@ fn parse_args() -> Args {
             "--look-name" => a.look_name = v,
             "--stream" => a.stream = v,
             "--stream-echo" => a.stream_echo = v.parse().expect("echo bytes"),
+            "--paths" => a.paths = v.parse().expect("paths"),
             "--caps" => {
                 a.caps = 0;
                 for p in v.split(',') {
@@ -73,7 +76,7 @@ fn parse_args() -> Args {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: tsubasa-cli --server HOST:PORT --password PW [--target IP] [--source IP] [--count N] [--caps stream,datagram] [--look quic --look-name SNI] [--stream HOST:PORT [--stream-echo N]] [--tunnel]"
+                    "usage: tsubasa-cli --server HOST:PORT --password PW [--target IP] [--source IP] [--count N] [--caps stream,datagram] [--look quic --look-name SNI] [--stream HOST:PORT [--stream-echo N]] [--tunnel] [--paths N]"
                 );
                 std::process::exit(0);
             }
@@ -501,7 +504,7 @@ fn stream_probe(
 /// `tsubasa_core::tunnel::Tunnel` (what the Android VpnService will drive).
 fn tunnel_test(sock: UdpSocket, psk: [u8; 32], args: &Args) {
     use tsubasa_core::tunnel::Tunnel;
-    let mut t = match Tunnel::connect_look(sock, psk, &args.look_name, Duration::from_secs(15)) {
+    let mut t = match Tunnel::connect_look_paths(sock, psk, &args.look_name, Duration::from_secs(15), args.paths) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("{e}");
@@ -509,9 +512,10 @@ fn tunnel_test(sock: UdpSocket, psk: [u8; 32], args: &Args) {
         }
     };
     println!(
-        "tunnel up: session {:08x} caps {:x}",
+        "tunnel up: session {:08x} caps {:x} paths {}",
         t.session.id(),
-        t.session.caps()
+        t.session.caps(),
+        t.path_count()
     );
     let ident = (std::process::id() & 0xffff) as u16;
     let mut sent_at: HashMap<u16, Instant> = HashMap::new();
@@ -542,6 +546,12 @@ fn tunnel_test(sock: UdpSocket, psk: [u8; 32], args: &Args) {
                 }
             }
         }
+    }
+    for p in t.path_stats() {
+        println!(
+            "path {} active={} dead={} rtt={}ms loss={:?} sent={} recv={}",
+            p.id, p.active, p.dead, p.rtt_ms, p.loss, p.sent, p.received
+        );
     }
     println!(
         "tunnel: {replies}/{} replies, sent {} recv {}",

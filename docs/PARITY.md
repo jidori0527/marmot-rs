@@ -1,4 +1,4 @@
-# 功能对照：trial 2.9.12 → yamabiko-rs 0.2.4
+# 功能对照：trial 2.9.12 → yamabiko-rs 0.2.5
 
 对照基准是 trial（`mobile/trial`，Flutter + Go 内核）的页面与设置项。状态：
 
@@ -22,26 +22,27 @@
 | 链路详情折叠行（summary、展开） | ✅ | summary = `<rtt> ms · 质量 X` |
 | 链路详情 · 4 格（当前延迟 / 传输通道 / 累计下行 / 累计上行） | ✅ | 传输通道固定 `UDP+BBR`，没有 PMTU 数 |
 | 抗丢包成效（公网丢包 / FEC 补回 / 应用层残余 / 等级+分数+抖动） | ✅ | 用核心 `loss` / `rebuilt` / `sent_packets` / `lost` / `srtt` / `min_rtt` 计算；核心没有按跳的丢包，也没有 delivered 包计数（以 `sent−lost` 近似），数值与 trial 不会逐位相同 |
-| 多路径轨道卡片 | ⚠️ | v0.2.3：链路详情内恢复「多路径轨道」卡 — 轨道 1 的实时 RTT/丢包条与 1/1 条活跃取自 stats（真实单路径数据）；节点 paths>1 时附注「核心当前单路径」；真正多路径未做 |
+| 多路径轨道卡片 | ✅ | v0.2.5：核心按节点 paths 配 N 条 `Conn::open_paths` 路径，stats `path_latency_ms/path_loss/path_sent/path_recv` 为每条轨道的真实握手/ACK 采样；卡片显示 N/N 活跃、每条 RTT/丢包、DATA 帧按最近成功延迟加权分发（paths=4 实测 4/4 活跃） |
 
 ## 流量页
 
 | 功能 | 状态 | 备注 |
 |---|---|---|
 | 本次会话：字节（TUN 入/出）、实时速度折线、去向构成（STREAM / 裸 IP DATA / TUN 包 / TCP 流 / IPv6 拦截） | ✅ | `traffic_page.dart`（trial 没有这一页，是 Rust 版的会话视图） |
-| 今日 / 近 7 天 / 近 30 天 账本、流量分布（代理/直连）、时段分布、按天 | ❌ | 核心没有流量账本 / 直连分类 |
-| 域名排行 / 应用排行 / 直连候选 / 直连节省 | ❌ | 同上；也没有按域名的流量统计 |
+| 今日 / 近 7 天 / 近 30 天 账本、直连/合计分类 | ✅ | v0.2.5：AppState 按 0.5 s 计数差累计到 `traffic_days`（SharedPreferences，保留 60 天），流量页「流量账本」卡显示今日 / 近 7 天 / 近 30 天 ↓↑ 与直连字节；没有时段分布 / 按天柱状图 |
+| 域名排行 / 应用排行 / 直连候选 / 直连节省 | ❌ | 尚无按域名/应用的流量统计 |
 
 ## 分流（split_page）与通道
 
 | 功能 | 状态 | 备注 |
 |---|---|---|
-| 规则模式 / 全局模式出站 | ⚠️ | v0.2.4 起规则模式 = 家乡国家（`route.domestic`，默认 cn）登记网段直连：`countries.rs`（上游 300.04 的登记表：239 国 / 180,509 条网段，二分查找）+ `direct.rs` 本机直拨 `TcpStream`，`netstack` 按流选流/直拨；全局模式 = 全部走隧道。IPv6 只分 拦截 / 经隧道（`route.ipv6`）。切换自动重连。域名规则 / DNS 判定 / DoH / 探测未做 |
-| 域名规则（后缀/精确/关键词 → 直连/隧道/拦截） | ❌ | |
+| 规则模式 / 全局模式出站 | ⚠️ | v0.2.4 起规则模式 = 家乡国家（`route.domestic`，默认 cn）登记网段直连：`countries.rs`（上游 300.04 的登记表：239 国 / 180,509 条网段，二分查找）+ `direct.rs` 本机直拨 `TcpStream`，`netstack` 按流选流/直拨；全局模式 = 全部走隧道。IPv6 只分 拦截 / 经隧道（`route.ipv6`）。切换自动重连。显式域名/网段规则按后缀/精确/关键词/CIDR 在规则与全局模式都优先判定（v0.2.5）；DoH / DNS 台 / names.probe 未做 |
+| 域名规则（后缀/精确/关键词 → 直连/隧道/拦截） | ✅ | v0.2.5：规则卡可增删改（`NameRule`，保存 JSON）；核心 `rules::RuleSet` 以 HashMap 精确/后缀 + 关键词 + IPv4 CIDR 匹配；首包嗅探 TLS SNI / HTTP Host / DNS-over-TCP（无名字 600 ms 超时或非名字端口直接按地址判定），规则优先于家乡国家网段，命中 → 直连/流层/`sock.abort()` 拦截；改动已连接时自动重连 |
 | 通道路由（通道→节点）、新建/删除通道 | ❌ | |
-| 规则包（7 个列表）与更新、国内网段 | ⚠️ | 国家登记表已内置（`tsubasa-core/src/countries.bin`，= 上游 300.04 的 `internal/countries`，239 国 180,509 条，含每国登记在 2000 年后的 /24 样本）；旧 `chnroute.txt`（4139 条）保留未用；按地址自动拉取的规则包 / IP-CIDR 规则未做 |
-| 最近判定 / 域名查询（查这个域名走哪条路） | ❌ | |
-| 实时连接列表 | ❌ | |
+| 规则包（10 个列表）与更新、国内网段 | ✅ | v0.2.5：分流页「规则包」手动更新从 `dl.1122275.xyz/rules/manifest.json` 拉 10 份 YAML 列表（gFW/greatfire/proxy/direct/apple/icloud/private/reject/tld-not-cn/google 等，约 357,745 条），解析为精确/后缀规则写到 app `files/rules_pack.txt`，通过 `@path` 由 JNI 读取（不占 MethodChannel），实测 352,694 条去重后解析 94 ms；国家登记表内置不变。按地址自动拉取未做 |
+| 最近判定 | ❌ | 尚无判定历史环形缓冲 |
+| 域名查询（查这个域名走哪条路） | ✅ | v0.2.5：分流页「域名查询」输入框 → JNI `nativeTryName`（手动规则 + 规则包）返回 direct/proxy/block；未命中提示按地址/家乡国家网段判定 |
+| 实时连接列表 | ❌ | 核心暂不暴露 Flow 列表 |
 | 按应用代理（不启用 / 仅选中 / 排除选中，搜索、清空） | ✅ | Kotlin VpnService `addAllowedApplication` / `addDisallowedApplication`；改动重连后生效 |
 
 ## 节点
@@ -50,7 +51,7 @@
 |---|---|---|
 | 列表（旗帜、名称、标签、地址、选中、搜索） | ✅ | 标签固定「Chrome 握手」（核心固定 QUIC look） |
 | 左滑删除 / 复制 tsubasa:// 链接 / 编辑入口 | ✅ | `toLink()` 还原 `tsubasa://密钥@主机:端口?sni=#名称` |
-| 延迟探测（TCP 连接 ms 徽标） | ❌ | 节点只监听 UDP（QUIC look），TCP 探测只会超时；需要核心做协议级探测 |
+| 延迟探测（协议级 QUIC 握手 ms 徽标） | ✅ | v0.2.5：代理页标题栏速度按钮 → 并行 JNI `nativeProbe` → `probe::look_rtt`（同一 Chrome ClientHello，1.8 s 超时，读首包即计时并回 second flight）；每行显示 `ms` 或「超时」 |
 | 添加菜单：导入链接 / 订阅链接 / 手动添加 | ✅ | |
 | 导入页（tsubasa:// 解析、剪贴板粘贴、备注、host:port 预填） | ⚠️ | v0.2.3：解析 `密钥@主机:端口`、`sni`、`hop`、`paths`、`transport`、`obfs`/`obfsPrefix`、`fec`、`tun`/`tunAddr`、`look`、`#名称`；toLink 反向写出（非默认值才写） |
 | 订阅页（直接或 base64 的 tsubasa:// 列表、替换上次订阅节点、保留手添节点） | ✅ | 已用线上链接实测 |
@@ -61,22 +62,35 @@
 | 功能 | 状态 | 备注 |
 |---|---|---|
 | 外观与主题（自动/浅色/深色、7 调色板横排） | ✅ | |
-| 分流规则入口 | ⚠️ | 设置 → 分流 → `split_page.dart`：出站模式、家乡国家（点开 `country_page.dart`，239 国 + 不设 + 中/代码搜索，显示该国网段数）、IPv6（拦截 / 经隧道）、直连统计（网段数、本次直连、直连流量）；域名规则/通道/连接列表未做 |
+| 分流规则入口 | ✅ | 设置 → 分流 → `split_page.dart`：出站模式、家乡国家（239 国 + 不设 + 中/代码搜索）、IPv6（拦截 / 经隧道）、规则包（10 列表更新）、域名规则（手动，4 种类型）、域名查询、直连统计；通道/最近判定/实时连接列表未做 |
 | 分应用代理入口 | ✅ | |
-| 流量 · IP 归属查询（ip-api.com） | ❌ | 未做 |
+| 流量 · IP 归属查询（ip-api.com） | ✅ | v0.2.5：`ip_lookup_page.dart`，输入 IP 或留空查当前出口，经 ip-api.com 返回国家/省市/ISP/组织/AS |
 | 运行诊断 · 诊断日志（核心环形日志、刷新、等宽可选文本） | ✅ | Rust 侧 400 行环形缓冲，JNI `nativeLogs` |
 | 设计 · 设计参数（圆角/间距/字号/玻璃/模糊/阴影/恢复默认） | ✅ | 沿用 trial 设计页 |
 | 版本与更新 · 检查更新（GitHub Releases） | ⚠️ | 只检查 + 打开发布页；没有应用内下载/安装 |
-| 页脚版本 | ✅ | `Yamabiko Rust 0.2.0 · 核心 crates/tsubasa-core` |
+| 页脚版本 | ✅ | 跟随 `theme.dart` 的 `kAppVersion`（当前 0.2.5） |
 
 ## 核心缺项（挡住上面 ❌ 的能力）
 
-- 多路径（PORTS / 端口跳跃 / pathSet / 轨道评估）—— M1 未做
-- 分流（域名规则 desk / DNS 与 SNI 嗅探、DoH 解析、探测、通道、规则包、IP-CIDR 规则、拦截）
-- 流量账本（按天/小时/域名/应用统计、直连/代理分类）
+- 通道（多出口节点）、最近判定历史、实时连接列表
+- DoH 解析、DNS 规则台、names.probe（按地址自动拉规则包）
+- 流量账本的按小时 / 按域名 / 按应用统计（目前只有按天总量与直连分类）
 - 逐跳丢包（hops）与 delivered 包计数
 - 节点热切换（不断线切换节点）
 - 应用内更新下载/安装
+
+## 0.2.5 新增（续做 trial 其余能力）
+
+- **多路径核心**：`Conn::open_paths` 为节点 paths 建 N 条 QUIC-look 流路径（同一会话 PSK，非流层多路复用）。每条维护 `PathState { id, sends, recvs, acked, rtt_ms, loss, weight }`；DATA/FRAG 帧以最近 ACK 延迟加权选路，ACK 从对应路径回传并更新 RTT；KEEPALIVE 轮询每条路径；stats JSON 新增 `paths:[{id, latency_ms, loss, sent, recv, active}]`（`active = recv>0`）。仪表盘「多路径轨道」从 stats 的 paths 数组渲染全部轨道（活跃/待命/延迟/丢包），不再固定 1 条。
+- **首包域名嗅探 + 显式规则**：`rules.rs`（RuleSet：后缀/精确/关键词/IPv4 CIDR，HashMap + 后缀标签递增匹配 + CIDR 线性）；`netstack` 在路由前缓存首包：TLS ClientHello SNI（解析 record/handshake/ext）、HTTP Host 头、DNS-over-TCP 问题名；TLS/HTTP/DNS 端口等到名字或 600 ms，其余端口按地址直接判。显式规则命中优先（直连 → `direct::dial`；隧道 → stream；拦截 → `sock.abort()`），否则落回家乡国家网段 / 全局模式。
+- **规则包**：App `refreshRulesPack` 下载 manifest 与 10 份列表，按 `+.` 后缀 / 裸域精确转 `kind|value|verdict` 行，写到 `files/rules_pack.txt`（按 `@path` 传给 JNI，`collect_rules` 读入，不经过 MethodChannel；94 ms 解析 352,694 条）。分流页可手动更新；JNI 校验规则日志显示条数与解析耗时。
+- **域名查询**：JNI `nativeTryName(rules, host)` 用同一 RuleSet 判手动+规则包，返回 direct/proxy/block；分流页「域名查询」卡展示。
+- **流量账本**：AppState 由 stats 字节差按天累计（↑/↓/直连↑/直连↓，60 天窗口，SharedPreferences），流量页「流量账本」卡显示今日 / 近 7 天 / 近 30 天，直连字节来自 stats 的 directTx/directRx。
+- **IP 归属查询**：设置 → 流量·IP 归属查询（`ip_lookup_page.dart`，ip-api.com，留空查当前出口）。
+- **协议级延迟探测**：`tsubasa-core/src/probe.rs::look_rtt`（Chrome QUIC-look 握手，1.8 s 超时）；JNI `nativeProbe`；代理页标题栏测速按钮并行探测全部节点，每行显示 ms / 超时。
+- **验证（MuMu，v0.2.5）**：`cargo test` 27 通过（tsubasa-core 25 + yamabiko-android 2）；规则包日志 352,694 条 / 解析 94 ms；手工规则 example.com 精确=直连时 `direct=1 sfx=0` 且 example.com 载入；`www.apple.com`（规则包 direct 后缀）载入且 direct=1；paths=4 仪表盘 4/4 活跃；域名查询 `www.apple.com → 直连（命中规则）`；流量账本今日有累计；IP 查询显示出口归属；延迟探测显示 240 ms / 465 ms。
+- **仍未做**：最近判定、通道 / 实时连接列表、DoH / DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、per-hop loss / delivered、热切换、应用内更新下载安装、流量按域名/应用排行。
+
 
 ## 0.2.4 新增（同步上游 300.04 / 300.05 到 Rust 重写）
 

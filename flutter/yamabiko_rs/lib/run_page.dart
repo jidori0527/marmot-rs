@@ -829,10 +829,9 @@ Widget _statTile(BuildContext context, String label, String value, String sub) {
 
 /// 抗丢包成效: the residual loss after FEC, the FEC-built share, and the
 /// link-health grade strip.
-/// 多路径轨道: the trial's tracks card, one row per path. The Rust core
-/// carries a single UDP path today, so one track — 轨道 1 — is drawn from the
-/// live link counters (RTT and loss); a node configured with more paths gets a
-/// note that the core is still single-path.
+/// 多路径轨道: one row per path — the one carrying traffic is 活跃, the others
+/// 待命.  Rows come from the core's stats `paths` (one ACK report per path);
+/// a single-path session falls back to the link-wide stream RTT/loss.
 class _TracksCard extends StatelessWidget {
   final AppState s;
   const _TracksCard({required this.s});
@@ -841,16 +840,14 @@ class _TracksCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final st = s.isConnected ? s.stats : null;
-    final link = st != null && st.hasLink;
-    final paths = s.activeNode?.paths ?? 1;
-    final trailing = st != null ? '1/1 条活跃' : '未运行';
-    final rttMs = st == null ? 0 : st.rttMs.round();
-    final lossText = (st != null && link)
-        ? '${st.lossPct.toStringAsFixed(1)}%'
-        : '--';
-    final widthFactor = link
-        ? ((500 - rttMs) / 500).clamp(0.08, 1.0).toDouble()
-        : 0.2;
+    final expected = (s.activeNode?.paths ?? 1).clamp(1, 8);
+    final all = st?.paths ?? const <PathStat>[];
+    final list = _visibleTracks(all, expected);
+    final single = list.length == 1 && expected <= 1;
+    final activeCount = list.where((p) => p.active).length;
+    final trailing = st != null
+        ? '${list.isEmpty ? 0 : activeCount}/${list.isEmpty ? expected : list.length} 条活跃'
+        : '未运行';
     final tile = dark ? YamabikoColors.tileDark : YamabikoColors.tile;
     return AppCard(
       child: Column(
@@ -874,85 +871,111 @@ class _TracksCard extends StatelessWidget {
                 ),
               ),
             )
+          else if (list.isEmpty)
+            Container(
+              height: 60,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: tile,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Text(
+                '正在采样…',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: YamabikoColors.muted(context),
+                ),
+              ),
+            )
           else
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Row(
-                children: [
-                  const Text(
-                    '轨道 1',
-                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(width: 8),
-                  Icon(
-                    Icons.circle,
-                    size: 6,
-                    color: link
-                        ? YamabikoColors.green
-                        : YamabikoColors.muted(context),
-                  ),
-                  const SizedBox(width: 4),
-                  Text(
-                    link ? '活跃' : '待命',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: link
+            for (final p in list)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(
+                  children: [
+                    Text(
+                      '轨道 ${p.id + 1}',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Icon(
+                      Icons.circle,
+                      size: 6,
+                      color: (single ? st.hasLink : p.active)
                           ? YamabikoColors.green
                           : YamabikoColors.muted(context),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Container(
-                      height: 4,
-                      alignment: Alignment.centerLeft,
-                      decoration: BoxDecoration(
-                        color: tile,
-                        borderRadius: BorderRadius.circular(2),
+                    const SizedBox(width: 4),
+                    Text(
+                      (single ? st.hasLink : p.active) ? '活跃' : '待命',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: (single ? st.hasLink : p.active)
+                            ? YamabikoColors.green
+                            : YamabikoColors.muted(context),
                       ),
-                      child: FractionallySizedBox(
-                        widthFactor: widthFactor,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: link
-                                ? YamabikoColors.green
-                                : YamabikoColors.muted(context)
-                                      .withValues(alpha: 0.55),
-                            borderRadius: BorderRadius.circular(2),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Container(
+                        height: 4,
+                        alignment: Alignment.centerLeft,
+                        decoration: BoxDecoration(
+                          color: tile,
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                        child: FractionallySizedBox(
+                          widthFactor: _barFactor(
+                            single ? st.rttMs.round() : p.rttMs,
+                          ),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: (single ? st.hasLink : p.active)
+                                  ? YamabikoColors.green
+                                  : YamabikoColors.muted(context)
+                                        .withValues(alpha: 0.55),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    link ? '$rttMs ms' : '--',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  SizedBox(
-                    width: 42,
-                    child: Text(
-                      lossText,
-                      textAlign: TextAlign.right,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: YamabikoColors.muted(context),
+                    const SizedBox(width: 10),
+                    Text(
+                      '${single ? st.rttMs.round() : p.rttMs} ms',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 10),
+                    SizedBox(
+                      width: 42,
+                      child: Text(
+                        _lossLabel(
+                          single
+                              ? (st.lossPm > 0 ? st.lossPct : null)
+                              : (p.loss == null ? null : p.loss! * 100),
+                        ),
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: YamabikoColors.muted(context),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          if (paths > 1)
+          if (st != null && expected > 1 && list.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                '节点设为 $paths 路并发；Rust 核心当前为单路径（多路径并发尚未启用）。',
+                '共 $expected 路并发 · 核心已开 ${list.length} 条路径',
                 style: TextStyle(
                   fontSize: 11,
                   color: YamabikoColors.muted(context),
@@ -963,6 +986,26 @@ class _TracksCard extends StatelessWidget {
       ),
     );
   }
+
+  static double _barFactor(int rttMs) =>
+      rttMs > 0 ? ((500 - rttMs) / 500).clamp(0.08, 1.0).toDouble() : 0.2;
+
+  static String _lossLabel(double? pct) =>
+      pct == null ? '--' : '${pct.toStringAsFixed(1)}%';
+}
+
+/// The tracks the dashboard shows: at most the session's configured path
+/// count; extra flows the core keeps on trial are not part of 「N 路并发」.
+List<PathStat> _visibleTracks(List<PathStat> all, int expected) {
+  if (expected < 1 || all.length <= expected) return all;
+  final sorted = [...all]
+    ..sort((a, b) {
+      final ra = a.active ? 0 : 1;
+      final rb = b.active ? 0 : 1;
+      if (ra != rb) return ra - rb;
+      return a.id.compareTo(b.id);
+    });
+  return sorted.take(expected).toList()..sort((a, b) => a.id.compareTo(b.id));
 }
 
 class _LossCard extends StatelessWidget {

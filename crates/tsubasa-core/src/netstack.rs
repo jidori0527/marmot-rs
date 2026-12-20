@@ -9,7 +9,7 @@
 //! 300.04); IPv6 without one is refused by the caller.
 
 use std::collections::VecDeque;
-use std::time::Instant as StdInstant;
+use std::time::{Duration, Instant as StdInstant};
 
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
@@ -20,6 +20,7 @@ use smoltcp::wire::{
 };
 
 use crate::direct::{self, Direct};
+use crate::rules::{self, Action, RuleSet, Sniff};
 use crate::stream::Conn;
 
 const MTU: usize = 1500;
@@ -115,6 +116,11 @@ struct Flow {
     stream: u64,
     /// Split route: dialled outside the tunnel when Some.
     direct: Option<Direct>,
+    /// Whether the route decision has been made (after the name sniff).
+    decided: bool,
+    created: StdInstant,
+    /// The host name the sniff found, for the logs/diagnostics.
+    domain: Option<String>,
     /// The direct socket has no more to read.
     rx_closed: bool,
     target: String,
@@ -136,6 +142,7 @@ pub struct NetStack {
     t0: StdInstant,
     flows: Vec<Flow>,
     route: RouteCfg,
+    rules: RuleSet,
     /// Whether the stack was given an IPv6 address (route.ipv6 = tunnel).
     v6: bool,
     sixes: u64,
@@ -175,6 +182,7 @@ impl NetStack {
             t0: StdInstant::now(),
             flows: Vec::new(),
             route: RouteCfg::default(),
+            rules: RuleSet::default(),
             v6: local6.is_some(),
             sixes: 0,
             directs: 0,
@@ -186,6 +194,15 @@ impl NetStack {
     /// The split-route settings for flows opened from now on.
     pub fn set_route(&mut self, r: RouteCfg) {
         self.route = r;
+    }
+
+    /// The domain / IP-CIDR rules checked before the home-country set.
+    pub fn set_rules(&mut self, r: RuleSet) {
+        self.rules = r;
+    }
+
+    pub fn rules(&self) -> &RuleSet {
+        &self.rules
     }
 
     /// Flows dialled directly since the stack was made / bytes each way.
@@ -277,6 +294,9 @@ impl NetStack {
                     handle,
                     stream: 0,
                     direct: None,
+                    decided: false,
+                    created: StdInstant::now(),
+                    domain: None,
                     rx_closed: false,
                     target,
                     lport,
@@ -303,6 +323,7 @@ impl NetStack {
             }
         }
         let route = self.route;
+        let rules = &self.rules;
         let sockets = &mut self.sockets;
         let flows = &mut self.flows;
         let mut dead: Vec<usize> = Vec::new();
@@ -312,32 +333,72 @@ impl NetStack {
         for (i, f) in flows.iter_mut().enumerate() {
             let sock = sockets.get_mut::<tcp::Socket>(f.handle);
             let st = sock.state();
-            if f.stream == 0 && f.direct.is_none() && st != TcpState::Listen && st != TcpState::Closed
-            {
-                let direct_hit = route.rule_mode
-                    && match (f.remote, route.domestic) {
-                        (IpAddress::Ipv4(a), Some(cc)) => crate::countries::contains(
-                            std::str::from_utf8(&cc).unwrap_or(""),
-                            a.octets(),
-                        ),
-                        _ => false,
-                    };
-                if direct_hit {
-                    f.direct = Some(direct::dial(&f.target));
-                    directs += 1;
-                } else {
-                    f.stream = conn.open(&f.target);
-                }
-            }
-            if conn.is_closed() {
-                sock.abort();
-            }
-            // App -> path.
+            // App -> path: read first, so the name sniff can see it before
+            // the flow is routed.
             if sock.may_recv() {
                 let _ = sock.recv(|buf| {
                     f.to_conn.extend_from_slice(buf);
                     (buf.len(), ())
                 });
+            }
+            if !f.decided && f.stream == 0 && f.direct.is_none() && st != TcpState::Listen && st != TcpState::Closed
+            {
+                if conn.is_closed() {
+                    sock.abort();
+                    f.decided = true;
+                } else {
+                    // Sniff only where a host name is likely; other ports
+                    // route at once by address (no 600 ms stall).
+                    let name_port = matches!(f.rport, 443 | 8443 | 80 | 8080 | 53);
+                    let waited = now.saturating_duration_since(f.created);
+                    let sniff = if name_port && waited < Duration::from_millis(600) {
+                        rules::sniff(&f.to_conn, f.rport)
+                    } else {
+                        Sniff::Done(None)
+                    };
+                    if let Sniff::Done(domain) = sniff {
+                        f.decided = true;
+                        f.domain = domain.clone();
+                        let by_rule = domain
+                            .as_deref()
+                            .and_then(|h| rules.domain(h))
+                            .or_else(|| match f.remote {
+                                IpAddress::Ipv4(a) => rules.ipv4(a),
+                                _ => None,
+                            });
+                        match by_rule {
+                            Some(Action::Block) => {
+                                sock.abort();
+                            }
+                            Some(Action::Direct) => {
+                                f.direct = Some(direct::dial(&f.target));
+                                directs += 1;
+                            }
+                            Some(Action::Tunnel) => {
+                                f.stream = conn.open(&f.target);
+                            }
+                            None => {
+                                let direct_hit = route.rule_mode
+                                    && match (f.remote, route.domestic) {
+                                        (IpAddress::Ipv4(a), Some(cc)) => crate::countries::contains(
+                                            std::str::from_utf8(&cc).unwrap_or(""),
+                                            a.octets(),
+                                        ),
+                                        _ => false,
+                                    };
+                                if direct_hit {
+                                    f.direct = Some(direct::dial(&f.target));
+                                    directs += 1;
+                                } else {
+                                    f.stream = conn.open(&f.target);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if conn.is_closed() {
+                sock.abort();
             }
             if let Some(d) = f.direct.as_mut() {
                 if !f.to_conn.is_empty() {

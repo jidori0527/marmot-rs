@@ -390,6 +390,28 @@ pub fn build_keepalive(pad_to: usize) -> Vec<u8> {
     vec![0x03; 1].into_iter().chain(std::iter::repeat(0).take(pad_to.saturating_sub(1))).collect()
 }
 
+/// Encode one ACK frame: one path's receipt report (type 0x0A).
+pub fn build_ack(
+    path: u8,
+    counter: u64,
+    packets: u64,
+    bytes: u64,
+    received_at: u64,
+    held: u32,
+    pad_to: usize,
+) -> Vec<u8> {
+    let len = pad_to.max(ACK_LEN);
+    let mut b = vec![0u8; len];
+    b[0] = 0x0a;
+    b[1] = path;
+    b[2..10].copy_from_slice(&counter.to_be_bytes());
+    b[10..18].copy_from_slice(&packets.to_be_bytes());
+    b[18..26].copy_from_slice(&bytes.to_be_bytes());
+    b[26..34].copy_from_slice(&received_at.to_be_bytes());
+    b[34..38].copy_from_slice(&held.to_be_bytes());
+    b
+}
+
 /// Encode one FRAG frame.
 pub fn build_frag(
     msg_id: u16,

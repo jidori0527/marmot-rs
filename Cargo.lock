@@ -684,6 +684,7 @@ dependencies = [
  "aes-gcm",
  "argon2",
  "hkdf",
+ "libc",
  "ml-kem",
  "rand",
  "rand_core",

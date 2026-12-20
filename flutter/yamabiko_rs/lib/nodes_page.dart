@@ -44,37 +44,55 @@ class _NodesPageState extends State<NodesPage> {
             children: [
               PageHeader(
                 title: '代理',
-                trailing: PopupMenuButton<String>(
-                  icon: Icon(Icons.add, color: YamabikoColors.green, size: 26),
-                  tooltip: '',
-                  onSelected: (v) {
-                    if (v == 'import') {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const ImportNodePage(),
-                        ),
-                      );
-                    } else if (v == 'sub') {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const SubscriptionPage(),
-                        ),
-                      );
-                    } else {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => const NodeEditPage(),
-                        ),
-                      );
-                    }
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'import',
-                      child: Text('导入 tsubasa:// 链接'),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: '测延迟（QUIC 握手）',
+                      icon: Icon(
+                        Icons.speed,
+                        color: YamabikoColors.muted(context),
+                        size: 22,
+                      ),
+                      onPressed: () => s.probeLatencies(),
                     ),
-                    PopupMenuItem(value: 'sub', child: Text('订阅链接…')),
-                    PopupMenuItem(value: 'manual', child: Text('手动添加节点')),
+                    PopupMenuButton<String>(
+                      icon: Icon(
+                        Icons.add,
+                        color: YamabikoColors.green,
+                        size: 26,
+                      ),
+                      tooltip: '',
+                      onSelected: (v) {
+                        if (v == 'import') {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const ImportNodePage(),
+                            ),
+                          );
+                        } else if (v == 'sub') {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const SubscriptionPage(),
+                            ),
+                          );
+                        } else {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => const NodeEditPage(),
+                            ),
+                          );
+                        }
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                          value: 'import',
+                          child: Text('导入 tsubasa:// 链接'),
+                        ),
+                        PopupMenuItem(value: 'sub', child: Text('订阅链接…')),
+                        PopupMenuItem(value: 'manual', child: Text('手动添加节点')),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -258,6 +276,21 @@ class _NodeRow extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
+                        if (s.latency.containsKey(node.server)) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            (s.latency[node.server] ?? -1) < 0
+                                ? '超时'
+                                : '${s.latency[node.server]} ms',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: (s.latency[node.server] ?? -1) < 0
+                                  ? YamabikoColors.red
+                                  : YamabikoColors.green,
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ],
