@@ -432,6 +432,70 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  // 节点测速: a download run by the core over the tunnel's own streams.
+  double? speedMbps;
+  int speedTtfbMs = 0;
+  bool speedTesting = false;
+  String speedError = '';
+
+  /// 节点测速: the app's own sockets are outside the VPN, so the core fetches
+  /// speed.cloudflare.com/__down (10 MiB) over a stream and reports the rate.
+  Future<void> runSpeedTest() async {
+    if (speedTesting) return;
+    speedTesting = true;
+    speedError = '';
+    notifyListeners();
+    try {
+      if (!isConnected) {
+        speedError = '未连接';
+      } else {
+        const host = 'speed.cloudflare.com';
+        String? ip;
+        try {
+          final addrs = await InternetAddress.lookup(host)
+              .timeout(const Duration(seconds: 6));
+          for (final a in addrs) {
+            if (a.type == InternetAddressType.IPv4) {
+              ip = a.address;
+              break;
+            }
+          }
+        } catch (_) {}
+        if (ip == null) {
+          speedError = '测速失败：域名解析失败';
+        } else {
+          const bytes = 10 * 1024 * 1024;
+          final req =
+              'GET /__down?bytes=$bytes HTTP/1.1\r\n'
+              'Host: $host\r\n'
+              'User-Agent: yamabiko-rust\r\n'
+              'Accept: */*\r\n'
+              'Connection: close\r\n'
+              '\r\n';
+          final raw = await _ch.invokeMethod<String>('fetch', {
+            'addr': '$ip:80',
+            'request': req,
+            'maxBytes': bytes + 65536,
+            'timeoutMs': 30000,
+          });
+          final m = jsonDecode(raw ?? '') as Map<String, dynamic>;
+          if (m['ok'] == true) {
+            speedMbps = (m['mbps'] as num?)?.toDouble();
+            speedTtfbMs = (m['ttfb_ms'] as num?)?.toInt() ?? 0;
+          } else {
+            final msg = '${m['error'] ?? ''}'.trim();
+            speedError = '测速失败：${msg.isEmpty ? '核心没有返回' : msg}';
+          }
+        }
+      }
+    } catch (e) {
+      speedError = '测速失败：$e';
+    } finally {
+      speedTesting = false;
+      notifyListeners();
+    }
+  }
+
   /// Fetches the subscription at [url] and replaces the nodes the last
   /// subscription gave; nodes added by hand stay. Returns '' on success, a
   /// message otherwise.

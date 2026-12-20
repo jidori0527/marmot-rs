@@ -54,6 +54,26 @@ class MainActivity : FlutterActivity() {
                     "vpnActive" -> result.success(YamabikoRustVpnService.isUp)
                     "stats" -> result.success(RustTunnel.nativeStats())
                     "logs" -> result.success(RustTunnel.nativeLogs() ?: "")
+                    "fetch" -> {
+                        val addr = call.argument<String>("addr") ?: ""
+                        val request = call.argument<String>("request") ?: ""
+                        val maxBytes = call.argument<Number>("maxBytes")?.toInt() ?: (10 shl 20)
+                        val timeoutMs = call.argument<Number>("timeoutMs")?.toLong() ?: 30000L
+                        Thread {
+                            val out = try {
+                                RustTunnel.nativeFetch(addr, request, maxBytes, timeoutMs)
+                            } catch (e: Throwable) {
+                                null
+                            }
+                            runOnUiThread {
+                                if (out != null) {
+                                    result.success(out)
+                                } else {
+                                    result.error("fetch", "native fetch failed", null)
+                                }
+                            }
+                        }.start()
+                    }
                     "listApps" -> {
                         try {
                             val pm = packageManager

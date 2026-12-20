@@ -12,6 +12,8 @@ use std::time::Duration;
 
 use tsubasa_core::tunnel::Tunnel;
 
+mod fetch;
+
 // The service's counters, readable from Kotlin at any time (nativeStats).
 static S_UP: AtomicBool = AtomicBool::new(false);
 static S_SESSION: AtomicU32 = AtomicU32::new(0);
@@ -232,6 +234,7 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
             | 0xa500_0000
     };
     let mut net = NetStack::new([10, 9, 0, 2]);
+    let mut fetch_job: Option<fetch::FetchDrive> = None;
 
     let mut buf = [0u8; 4096];
     let mut last_report = StdInstant::now();
@@ -266,7 +269,15 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let wait_ms = if net.flows() > 0 { 10 } else { 50 };
+        if fetch_job.is_none() {
+            if let Ok(mut q) = fetch::QUEUE.lock() {
+                if !q.is_empty() {
+                    let j = q.remove(0);
+                    fetch_job = Some(fetch::FetchDrive::new(j, StdInstant::now()));
+                }
+            }
+        }
+        let wait_ms = if net.flows() > 0 || fetch_job.is_some() { 10 } else { 50 };
         let mut fds = [
             libc::pollfd {
                 fd,
@@ -368,6 +379,37 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
                 }
             }
         }
+        // A fetch job (speed test) rides the same streams as the flows.
+        let mut fetch_done: Option<String> = None;
+        if let Some(f) = fetch_job.as_mut() {
+            let now = StdInstant::now();
+            fetch_done = f.step(&mut conn, now);
+        }
+        if fetch_job.is_some() {
+            let now = StdInstant::now();
+            conn.on_timers(now);
+            conn.send_all(now);
+            for p in conn.take_out() {
+                sfx += 1;
+                sfx_bytes += p.len() as u64;
+                if let Err(e) = tunnel.send_stream(token, &p) {
+                    log(&format!("send_stream: {e}"));
+                }
+            }
+            for ip in net.poll(now, &mut conn) {
+                out_pkts += 1;
+                rx_bytes += ip.len() as u64;
+                unsafe {
+                    let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
+                }
+            }
+            if let Some(json) = fetch_done {
+                if let Some(f) = fetch_job.take() {
+                    f.job.deliver(json);
+                }
+            }
+        }
+
         S_TUN_IN.store(in_pkts, Ordering::Relaxed);
         S_TUN_OUT.store(out_pkts, Ordering::Relaxed);
         S_V6.store(v6_skipped, Ordering::Relaxed);
@@ -403,6 +445,10 @@ fn run_tun(fd: RawFd, server: &str, password: &str, sni: &str, stop: Arc<AtomicB
         }
         tunnel.idle_tick(Duration::from_millis(0));
     }
+    if let Some(f) = fetch_job.take() {
+        f.job.deliver("{\"ok\":false,\"error\":\"tunnel stopped\"}".to_string());
+    }
+    fetch::fail_queue("tunnel stopped");
     S_UP.store(false, Ordering::Relaxed);
     log("tunnel stopped");
 }
@@ -462,6 +508,43 @@ mod jni_api {
             Ok(s) => s.into_raw(),
             Err(_) => std::ptr::null_mut(),
         }
+    }
+
+    fn to_jstring(env: &mut JNIEnv, s: &str) -> jni::sys::jstring {
+        match env.new_string(s) {
+            Ok(js) => js.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    /// One HTTP/1.1 GET over a stream (`fetch.rs`): addr is "ip:port", the
+    /// request is the raw HTTP request text. Returns the result JSON.
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeFetch(
+        mut env: JNIEnv,
+        _class: JClass,
+        addr: JString,
+        request: JString,
+        max_bytes: jint,
+        timeout_ms: jlong,
+    ) -> jni::sys::jstring {
+        let addr: String = env.get_string(&addr).map(|s| s.into()).unwrap_or_default();
+        let request: String = env
+            .get_string(&request)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        if !S_UP.load(Ordering::Relaxed) {
+            return to_jstring(&mut env, "{\"ok\":false,\"error\":\"tunnel not running\"}");
+        }
+        if addr.is_empty() || request.is_empty() {
+            return to_jstring(&mut env, "{\"ok\":false,\"error\":\"bad fetch request\"}");
+        }
+        let mb = if max_bytes <= 0 { 1 << 20 } else { max_bytes as usize };
+        let to = if timeout_ms <= 0 { 30_000 } else { timeout_ms as u64 };
+        let job = Arc::new(fetch::FetchJob::new(addr, request.into_bytes(), mb, to));
+        fetch::submit(job.clone());
+        let json = job.wait(to + 4_000);
+        to_jstring(&mut env, &json)
     }
 
     #[no_mangle]
