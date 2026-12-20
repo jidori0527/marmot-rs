@@ -23,6 +23,7 @@ struct Args {
     look_name: String,
     stream: String,
     stream_echo: usize,
+    tunnel: bool,
 }
 
 fn parse_args() -> Args {
@@ -37,11 +38,17 @@ fn parse_args() -> Args {
         look_name: "www.cloudflare.com".into(),
         stream: String::new(),
         stream_echo: 0,
+        tunnel: false,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < argv.len() {
         let k = argv[i].as_str();
+        if k == "--tunnel" {
+            a.tunnel = true;
+            i += 1;
+            continue;
+        }
         let v = argv.get(i + 1).cloned().unwrap_or_default();
         match k {
             "--server" => a.server = v,
@@ -66,7 +73,7 @@ fn parse_args() -> Args {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: tsubasa-cli --server HOST:PORT --password PW [--target IP] [--source IP] [--count N] [--caps stream,datagram] [--look quic --look-name SNI] [--stream HOST:PORT [--stream-echo N]]"
+                    "usage: tsubasa-cli --server HOST:PORT --password PW [--target IP] [--source IP] [--count N] [--caps stream,datagram] [--look quic --look-name SNI] [--stream HOST:PORT [--stream-echo N]] [--tunnel]"
                 );
                 std::process::exit(0);
             }
@@ -88,6 +95,10 @@ fn main() {
     sock.connect(server).expect("connect");
 
     let psk = crypto::derive_psk(args.password.as_bytes());
+    if args.tunnel {
+        tunnel_test(sock, psk, &args);
+        return;
+    }
     let (session, shaper) = if args.look_quic {
         look_handshake(&sock, psk, &args.look_name)
     } else {
@@ -484,4 +495,56 @@ fn stream_probe(
     for line in text.lines().take(12) {
         println!("  | {line}");
     }
+}
+
+/// The core tunnel API: look handshake, then IP packets in DATA frames, via
+/// `tsubasa_core::tunnel::Tunnel` (what the Android VpnService will drive).
+fn tunnel_test(sock: UdpSocket, psk: [u8; 32], args: &Args) {
+    use tsubasa_core::tunnel::Tunnel;
+    let mut t = match Tunnel::connect_look(sock, psk, &args.look_name, Duration::from_secs(15)) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+    println!(
+        "tunnel up: session {:08x} caps {:x}",
+        t.session.id(),
+        t.session.caps()
+    );
+    let ident = (std::process::id() & 0xffff) as u16;
+    let mut sent_at: HashMap<u16, Instant> = HashMap::new();
+    let mut replies = 0u32;
+    let mut seq: u16 = 0;
+    let mut next = Instant::now();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline && !(replies >= args.count && seq >= args.count as u16) {
+        let now = Instant::now();
+        if now >= next && seq < args.count as u16 {
+            let ip = build_echo(args.source, args.target, ident, seq, b"tsubasa-rs");
+            if let Err(e) = t.send_ip(&ip) {
+                eprintln!("send_ip: {e}");
+            }
+            sent_at.insert(seq, Instant::now());
+            seq += 1;
+            next = Instant::now() + Duration::from_millis(500);
+        }
+        for ip in t.poll_ip(Duration::from_millis(100)) {
+            if let Some((_rtt, es)) = check_echo_reply(&ip, ident) {
+                if let Some(at) = sent_at.get(&es) {
+                    println!(
+                        "tunnel echo reply seq={es} rtt={:.1}ms ({}B)",
+                        at.elapsed().as_secs_f64() * 1000.0,
+                        ip.len()
+                    );
+                    replies += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "tunnel: {replies}/{} replies, sent {} recv {}",
+        args.count, t.sent, t.recv
+    );
 }
