@@ -86,7 +86,7 @@
 - UI：分流页新增「家乡国家」卡（点开 `country_page.dart`：不设 + 239 国，国旗/中文名/代码，搜索中英文与代码）与「IPv6」分段（拦截 / 经隧道）；仪表盘出站模式说明与设置页副标题同步改为「<国家>登记网段直连」；节点编辑「内网地址」支持逗号叠 IPv6 并通过校验（`Uri.parseIPv6Address`）
 - IPv6 经隧道（route.ipv6 = tunnel）：smoltcp 开 `proto-ipv6`，`NetStack::new(local, local6)` 配 `fd09::2/64` + `add_default_ipv6_route`；`input()` 分 v4/v6（v6 仅普通 TCP 头 40 字节→流层，`[addr]:port` 目标串；扩展头/UDP/ICMPv6 走裸 DATA）；stats 增 `six_flows`，日志 `v6_flows=`
 - 客户端接线：Dart 在 ipv6Mode=tunnel 且节点内网地址无 IPv6 时自动补 `fd09::2/64`（空则 `10.9.0.2/24,fd09::2/64`）→ Kotlin 逗号解析逐条 `addAddress`，有 IPv6 时 `addRoute("::", 0)`；block 模式不传 v6（现状 IPv6 拦截）
-- 新节点（`-tun-addr 10.9.2.1/24,fd09::1/64`：tsubasa 300.05 网关同时做 `NAT fd09::/64`；主机有 IPv6 出口
+- 新节点：`-tun-addr 10.9.2.1/24,fd09::1/64`，tsubasa 300.05 网关同时做 `NAT fd09::/64`；主机有 IPv6 出口
 - 节点脚本（`yamabiko-node-install`）：跳跃开启时 `-listen :PORT-PORT+7`（tsubasa 端口范围），`tsubasa-net.sh` 用 nft 把跳跃 dport 分散到该范围（无 nft 时退回 iptables 到首端口）；`--tun-addr` 接受 IPv6 后缀（校验取逗号前 IPv4）；卸载同时删 nft 表 `tsubasa_hop`
 - 实测（MuMu，新节点 300.05 + 端口范围 15300–15307）：
   - 规则模式 cn：日志 `route: 规则模式（cn 登记网段直连 5515 条，其余经隧道）`，百度+example 载入，`direct=7 flows=11 sfx=110 sfrx=105`
