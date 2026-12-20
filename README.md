@@ -14,8 +14,8 @@ Flutter + Kotlin + Go 的现有栈。分阶段推进，每个里程碑可验证�
         —— 已连生产节点实测：look 握手成功、3/3 ICMP（10.9.0.1 与 1.1.1.1 都通，8.7–9 ms）
   - [x] FEC 帧解码（FecData 内层解包；repair 忽略 / 未做恢复）
   - [ ] FEC 恢复（GF(256) 条纹、repair、NACK/HARQ）
-  - [~] STREAM 流层（`stream/`）：wire 帧编解码、rangeset、bytequeue、tally/arrivals 已移植并有测试；
-        待移植 bbr / stripe(FEC 编解码) / stream / conn（含 datagram, resume）
+  - [~] STREAM 流层（`stream/`）：wire 帧编解码、rangeset、bytequeue、tally/arrivals、bbr 拥塞控制、fec(GF(256) Block/Rebuild，与 Go 向量一致) 已移植并有测试；
+        待移植 stripe 状态机 / stream / conn 主循环（含 datagram, resume）
   - [ ] 多路径（paths / PORTS / 端口跳跃）
 - **M2 Android**：Kotlin VpnService 薄壳 + JNI 接 Rust core
 - **M3 UI**：Rust UI 对标 2.9.12 的 Flutter 界面（仪表盘、流量、节点、设置、分流、设计参数、玻璃）
