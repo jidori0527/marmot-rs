@@ -19,6 +19,8 @@ struct Args {
     source: Ipv4Addr,
     count: u32,
     caps: u64,
+    look_quic: bool,
+    look_name: String,
 }
 
 fn parse_args() -> Args {
@@ -29,6 +31,8 @@ fn parse_args() -> Args {
         source: Ipv4Addr::new(10, 9, 1, 2),
         count: 4,
         caps: CAP_STREAM | CAP_DATAGRAM,
+        look_quic: false,
+        look_name: "www.cloudflare.com".into(),
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -41,6 +45,8 @@ fn parse_args() -> Args {
             "--target" => a.target = v.parse().expect("target ip"),
             "--source" => a.source = v.parse().expect("source ip"),
             "--count" => a.count = v.parse().expect("count"),
+            "--look" => a.look_quic = v == "quic",
+            "--look-name" => a.look_name = v,
             "--caps" => {
                 a.caps = 0;
                 for p in v.split(',') {
@@ -54,7 +60,7 @@ fn parse_args() -> Args {
             }
             "-h" | "--help" => {
                 println!(
-                    "usage: tsubasa-cli --server HOST:PORT --password PW [--target IP] [--source IP] [--count N] [--caps stream,datagram]"
+                    "usage: tsubasa-cli --server HOST:PORT --password PW [--target IP] [--source IP] [--count N] [--caps stream,datagram] [--look quic --look-name SNI]"
                 );
                 std::process::exit(0);
             }
@@ -76,7 +82,11 @@ fn main() {
     sock.connect(server).expect("connect");
 
     let psk = crypto::derive_psk(args.password.as_bytes());
-    let mut session = handshake(&sock, psk, args.caps);
+    let (session, shaper) = if args.look_quic {
+        look_handshake(&sock, psk, &args.look_name)
+    } else {
+        (handshake(&sock, psk, args.caps), None)
+    };
 
     // ICMP echo request to the server's TUN address, inside a DATA frame.
     let mut sent_at: HashMap<u16, Instant> = HashMap::new();
@@ -98,7 +108,10 @@ fn main() {
         if now >= next_send && seq_no < args.count as u16 {
             let pkt = build_echo(args.source, args.target, ident, seq_no, b"tsubasa-rs");
             let f = frame::build_data(&pkt, seq_no as u32, 0).expect("build data");
-            let wire = session.seal(&f).expect("seal");
+            let mut wire = session.seal(&f).expect("seal");
+            if let Some(s) = &shaper {
+                wire = s.wrap(&wire);
+            }
             sock.send(&wire).expect("send");
             sent_at.insert(seq_no, Instant::now());
             seq_no += 1;
@@ -106,8 +119,15 @@ fn main() {
         }
         match sock.recv(&mut buf) {
             Ok(n) => {
-                match session.open(&buf[..n]) {
-                    Ok((pt, _pk)) => match Frame::parse(&pt) {
+                let pkt: Vec<u8> = match &shaper {
+                    Some(s) => match s.unwrap(&buf[..n]) {
+                        Some(v) => v,
+                        None => continue,
+                    },
+                    None => buf[..n].to_vec(),
+                };
+                match session.open(&pkt) {
+                    Ok((pt, _pk)) => match unwrap_fec(Frame::parse(&pt)) {
                         Ok(Frame::Data { seq, data }) => {
                             if let Some((_rtt, echo_seq)) = check_echo_reply(&data, ident) {
                                 if let Some(t) = sent_at.get(&echo_seq) {
@@ -134,6 +154,7 @@ fn main() {
                             );
                         }
                         Ok(Frame::Keepalive { .. }) => println!("keepalive"),
+                        Ok(Frame::FecCfg { .. }) | Ok(Frame::FecRepair { .. }) => {}
                         Ok(f) => println!("frame {:?}", std::mem::discriminant(&f)),
                         Err(e) => println!("frame parse error: {e}"),
                     },
@@ -149,6 +170,75 @@ fn main() {
         session.id(),
         session.caps()
     );
+}
+
+/// A FEC source datagram wraps an inner frame; unwrap it to reach the DATA.
+fn unwrap_fec(r: Result<Frame, frame::FrameError>) -> Result<Frame, frame::FrameError> {
+    match r {
+        Ok(Frame::FecData { inner, .. }) => Frame::parse(&inner),
+        other => other,
+    }
+}
+
+/// The QUIC-look handshake against a server started with `-look quic`.
+fn look_handshake(
+    sock: &UdpSocket,
+    psk: [u8; 32],
+    sni: &str,
+) -> (Session, Option<tsubasa_core::mimic::DataShaper>) {
+    use tsubasa_core::mimic::{chrome_quic, chrome_quic_params, ClientHandshake, DataShaper, Shape};
+    let tmpl = chrome_quic().expect("chrome template");
+    let (mut hs, flight) =
+        ClientHandshake::start(&tmpl, psk, sni, chrome_quic_params(), Shape::default())
+            .expect("start look handshake");
+    for d in &flight {
+        sock.send(d).expect("send");
+    }
+    let start = Instant::now();
+    let mut wait = Duration::from_millis(300);
+    let deadline = start + Duration::from_secs(15);
+    let mut buf = [0u8; 4096];
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            eprintln!("look handshake: no answer in 15s");
+            std::process::exit(1);
+        }
+        let to = wait.min(deadline - now);
+        sock.set_read_timeout(Some(to)).unwrap();
+        match sock.recv(&mut buf) {
+            Ok(n) => match hs.receive(&buf[..n]) {
+                Ok(Some(sess)) => {
+                    println!(
+                        "look handshake ok after {}ms: session {:08x} ({}B hello, got {}B)",
+                        start.elapsed().as_millis(),
+                        sess.id(),
+                        flight[0].len(),
+                        n
+                    );
+                    if let Ok(sec) = hs.second_flight() {
+                        for d in sec {
+                            let _ = sock.send(&d);
+                        }
+                    }
+                    return (sess, Some(DataShaper::new(&psk, true)));
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    eprintln!("look handshake: {e}");
+                    std::process::exit(1);
+                }
+            },
+            Err(_) => {
+                if let Ok(f) = hs.resend() {
+                    for d in f {
+                        let _ = sock.send(&d);
+                    }
+                }
+                wait = (wait * 2).min(Duration::from_secs(2));
+            }
+        }
+    }
 }
 
 fn handshake(sock: &UdpSocket, psk: [u8; 32], caps: u64) -> Session {

@@ -13,7 +13,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
 use rand::rngs::OsRng;
 use rand::{Rng, RngCore};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -22,9 +22,9 @@ pub const OVERHEAD: usize = 28;
 pub const HSPAD_TO: usize = 128;
 pub const HS_MAX: usize = 280;
 
-const NONCE_SIZE: usize = 12;
-const TAG_SIZE: usize = 16;
-const MAX_SKEW_S: i64 = 120;
+pub(crate) const NONCE_SIZE: usize = 12;
+pub(crate) const TAG_SIZE: usize = 16;
+pub(crate) const MAX_SKEW_S: i64 = 120;
 
 const HS_INIT_HEAD: usize = 4 + 32 + NONCE_SIZE; // 48
 const HS_RESP_HEAD: usize = 32 + NONCE_SIZE; // 44
@@ -73,6 +73,8 @@ pub enum Error {
     BadPath,
     #[error("packet numbers exhausted")]
     NumbersExhausted,
+    #[error("the session takes no upgrade")]
+    NoUpgrade,
 }
 
 /// Argon2id (RFC 9106 second recommended option), salt "tsubasa-psk-v1\0\0".
@@ -104,40 +106,40 @@ fn extract(salt: &[u8], ikm: &[u8]) -> [u8; PSK_SIZE] {
 }
 
 /// Per-handshake AEAD key bound to the in-clear ephemeral key(s).
-fn handshake_key(psk: &[u8; PSK_SIZE], bind: &[u8]) -> [u8; PSK_SIZE] {
+pub(crate) fn handshake_key(psk: &[u8; PSK_SIZE], bind: &[u8]) -> [u8; PSK_SIZE] {
     let mut info = b"tsubasa-handshake-v1|".to_vec();
     info.extend_from_slice(bind);
     expand(psk, &info)
 }
 
-fn gcm(key: &[u8; PSK_SIZE]) -> Aes256Gcm {
+pub(crate) fn gcm(key: &[u8; PSK_SIZE]) -> Aes256Gcm {
     Aes256Gcm::new_from_slice(key).expect("aes-256-gcm key")
 }
 
-fn seal_gcm(c: &Aes256Gcm, nonce: &[u8; NONCE_SIZE], pt: &[u8], aad: &[u8]) -> Vec<u8> {
+pub(crate) fn seal_gcm(c: &Aes256Gcm, nonce: &[u8; NONCE_SIZE], pt: &[u8], aad: &[u8]) -> Vec<u8> {
     c.encrypt(Nonce::from_slice(nonce), Payload { msg: pt, aad })
         .expect("aes-gcm seal")
 }
 
-fn open_gcm(c: &Aes256Gcm, nonce: &[u8; NONCE_SIZE], ct: &[u8], aad: &[u8]) -> Result<Vec<u8>, Error> {
+pub(crate) fn open_gcm(c: &Aes256Gcm, nonce: &[u8; NONCE_SIZE], ct: &[u8], aad: &[u8]) -> Result<Vec<u8>, Error> {
     c.decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad })
         .map_err(|_| Error::Auth)
 }
 
-fn nonce_for(ctr: u64) -> [u8; NONCE_SIZE] {
+pub(crate) fn nonce_for(ctr: u64) -> [u8; NONCE_SIZE] {
     let mut n = [0u8; NONCE_SIZE];
     n[4..].copy_from_slice(&ctr.to_be_bytes());
     n
 }
 
-fn now_unix() -> i64 {
+pub(crate) fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
 
-fn random_u32_nonzero() -> u32 {
+pub(crate) fn random_u32_nonzero() -> u32 {
     loop {
         let mut b = [0u8; 4];
         OsRng.fill_bytes(&mut b);
@@ -154,7 +156,7 @@ pub fn handshake_size() -> usize {
 }
 
 /// Optional fields: type[1] | length[1] | value, ended by the zero padding.
-fn put_fields(b: &mut [u8], versions: &[u8], caps: u64) {
+pub(crate) fn put_fields(b: &mut [u8], versions: &[u8], caps: u64) {
     b[0] = FIELD_VERSIONS;
     b[1] = versions.len() as u8;
     b[2..2 + versions.len()].copy_from_slice(versions);
@@ -164,7 +166,7 @@ fn put_fields(b: &mut [u8], versions: &[u8], caps: u64) {
     b[n + 2..n + 10].copy_from_slice(&caps.to_le_bytes());
 }
 
-fn parse_fields(mut b: &[u8]) -> Result<(Vec<u8>, u64), Error> {
+pub(crate) fn parse_fields(mut b: &[u8]) -> Result<(Vec<u8>, u64), Error> {
     let mut versions = Vec::new();
     let mut caps = 0u64;
     while b.len() >= 2 && b[0] != 0 {
@@ -296,6 +298,13 @@ impl ReplayWindow {
     }
 }
 
+/// A pair of AEADs for one direction each (`send` outbound, `recv` inbound).
+#[derive(Clone)]
+pub struct Keys {
+    pub send: Aes256Gcm,
+    pub recv: Aes256Gcm,
+}
+
 /// An established, keyed channel.
 pub struct Session {
     id: u32,
@@ -303,14 +312,18 @@ pub struct Session {
     version: u8,
     caps: u64,
     peer_caps: u64,
-    send: Aes256Gcm,
-    recv: Aes256Gcm,
-    send_num: std::cell::Cell<[u64; MAX_PATHS]>,
-    windows: Vec<Option<ReplayWindow>>,
+    /// The two key phases: [0] the handshake's, [1] after `upgrade`.
+    phase: std::cell::RefCell<[Option<Keys>; 2]>,
+    send_num: std::cell::Cell<[[u64; MAX_PATHS]; 2]>,
+    windows: std::cell::RefCell<Vec<Vec<Option<ReplayWindow>>>>,
+    upgraded: std::cell::Cell<bool>,
+    /// What `upgrade` derives the second phase from; kept only on a session
+    /// whose two ends both announced CAP_PQ.
+    chain: std::cell::RefCell<Option<[u8; PSK_SIZE]>>,
 }
 
 impl Session {
-    fn new(
+    pub(crate) fn new(
         psk: &[u8; PSK_SIZE],
         dh: &[u8; 32],
         eph_c: &[u8],
@@ -328,10 +341,23 @@ impl Session {
         transcript.extend_from_slice(eph_s);
         transcript.push(version);
         let k = directional_keys(&prk, &transcript_suffix("v0|", &transcript), initiator);
-        let (send, recv) = k;
-        let mut windows = Vec::with_capacity(MAX_PATHS);
-        for _ in 0..MAX_PATHS {
-            windows.push(None);
+        let chain = if caps & CAP_PQ != 0 {
+            // The capabilities are part of what this key says was agreed, so
+            // two ends that disagree about them derive different chains.
+            let mut info = b"tsubasa chain v1|".to_vec();
+            info.extend_from_slice(&transcript);
+            info.extend_from_slice(&caps.to_le_bytes());
+            Some(expand(&prk, &info))
+        } else {
+            None
+        };
+        let mut windows = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let mut row = Vec::with_capacity(MAX_PATHS);
+            for _ in 0..MAX_PATHS {
+                row.push(None);
+            }
+            windows.push(row);
         }
         Ok(Session {
             id: sid,
@@ -339,10 +365,11 @@ impl Session {
             version,
             caps,
             peer_caps: peer,
-            send,
-            recv,
-            send_num: std::cell::Cell::new([0u64; MAX_PATHS]),
-            windows,
+            phase: std::cell::RefCell::new([Some(k), None]),
+            send_num: std::cell::Cell::new([[0u64; MAX_PATHS]; 2]),
+            windows: std::cell::RefCell::new(windows),
+            upgraded: std::cell::Cell::new(false),
+            chain: std::cell::RefCell::new(chain),
         })
     }
 
@@ -364,26 +391,64 @@ impl Session {
     pub fn has(&self, c: u64) -> bool {
         self.caps & c == c
     }
+    pub fn is_upgraded(&self) -> bool {
+        self.upgraded.get()
+    }
 
-    /// Wrap an inner frame into a wire data packet on a path.
-    pub fn seal_path(&self, path: u8, frame: &[u8]) -> Result<Vec<u8>, Error> {
+    /// Give the session its second set of keys, derived from the first
+    /// handshake's chain key and a secret agreed on since (PROTOCOL.md 6).
+    /// `transcript` is the public material of that exchange.
+    pub fn upgrade(&self, shared: &[u8], transcript: &[u8]) -> Result<(), Error> {
+        let chain = self.chain.borrow_mut().take().ok_or(Error::NoUpgrade)?;
+        let prk = extract(&chain, shared);
+        let h = Sha256::digest(transcript);
+        let mut ctx = b"pq v1|".to_vec();
+        ctx.extend_from_slice(&h);
+        let k = directional_keys(&prk, &ctx, self.initiator);
+        self.phase.borrow_mut()[1] = Some(k);
+        self.upgraded.set(true);
+        Ok(())
+    }
+
+    /// Drop the first phase's keys: for a session that starts out upgraded
+    /// (the hybrid handshake), where nothing is ever sent under them.
+    pub fn drop_first_phase(&self) {
+        self.phase.borrow_mut()[0] = None;
+    }
+
+    fn seal_phase(&self, ph: usize, path: u8, frame: &[u8]) -> Result<Vec<u8>, Error> {
         if path as usize >= MAX_PATHS {
             return Err(Error::BadPath);
         }
         let mut nums = self.send_num.get();
-        let num = nums[path as usize];
+        let num = nums[ph][path as usize];
         if num > NUMBER_MASK {
             return Err(Error::NumbersExhausted);
         }
-        nums[path as usize] = num + 1;
+        nums[ph][path as usize] = num + 1;
         self.send_num.set(nums);
-        let ctr = (path as u64) << PATH_SHIFT | num;
+        let phase = self.phase.borrow();
+        let k = phase[ph].as_ref().ok_or(Error::Auth)?;
+        let ctr = (if ph == 1 { 1u64 << 63 } else { 0 }) | (path as u64) << PATH_SHIFT | num;
         let mut out = Vec::with_capacity(12 + frame.len() + TAG_SIZE);
         out.extend_from_slice(&self.id.to_be_bytes());
         out.extend_from_slice(&ctr.to_be_bytes());
-        let ct = seal_gcm(&self.send, &nonce_for(ctr), frame, &out[..12]);
+        let ct = seal_gcm(&k.send, &nonce_for(ctr), frame, &out[..12]);
         out.extend_from_slice(&ct);
         Ok(out)
+    }
+
+    /// Wrap an inner frame into a wire data packet on a path, under the
+    /// session's current keys.
+    pub fn seal_path(&self, path: u8, frame: &[u8]) -> Result<Vec<u8>, Error> {
+        let ph = if self.upgraded.get() { 1 } else { 0 };
+        self.seal_phase(ph, path, frame)
+    }
+
+    /// Seal under the handshake's keys whatever the session's phase: for
+    /// frames a peer that has not finished the exchange must still read.
+    pub fn seal_initial(&self, frame: &[u8]) -> Result<Vec<u8>, Error> {
+        self.seal_phase(0, 0, frame)
     }
 
     pub fn seal(&self, frame: &[u8]) -> Result<Vec<u8>, Error> {
@@ -391,7 +456,7 @@ impl Session {
     }
 
     /// Authenticate and decrypt a wire data packet.
-    pub fn open(&mut self, wire: &[u8]) -> Result<(Vec<u8>, Packet), Error> {
+    pub fn open(&self, wire: &[u8]) -> Result<(Vec<u8>, Packet), Error> {
         if wire.len() < 12 + TAG_SIZE {
             return Err(Error::Short);
         }
@@ -400,11 +465,17 @@ impl Session {
         }
         let ctr = u64::from_be_bytes(wire[4..12].try_into().unwrap());
         let pk = parse_counter(ctr);
-        if pk.upgraded || pk.path as usize >= MAX_PATHS {
+        if pk.path as usize >= MAX_PATHS {
             return Err(Error::Auth);
         }
-        let pt = open_gcm(&self.recv, &nonce_for(ctr), &wire[12..], &wire[..12])?;
-        let w = &mut self.windows[pk.path as usize];
+        let ph = if pk.upgraded { 1 } else { 0 };
+        let pt = {
+            let phase = self.phase.borrow();
+            let k = phase[ph].as_ref().ok_or(Error::Auth)?;
+            open_gcm(&k.recv, &nonce_for(ctr), &wire[12..], &wire[..12])?
+        };
+        let mut wins = self.windows.borrow_mut();
+        let w = &mut wins[ph][pk.path as usize];
         if w.is_none() {
             *w = Some(ReplayWindow::new());
         }
@@ -423,7 +494,7 @@ fn transcript_suffix(prefix: &str, transcript: &[u8]) -> Vec<u8> {
     v
 }
 
-fn directional_keys(prk: &[u8; PSK_SIZE], context: &[u8], initiator: bool) -> (Aes256Gcm, Aes256Gcm) {
+fn directional_keys(prk: &[u8; PSK_SIZE], context: &[u8], initiator: bool) -> Keys {
     let mut c2s = b"tsubasa key c2s ".to_vec();
     c2s.extend_from_slice(context);
     let mut s2c = b"tsubasa key s2c ".to_vec();
@@ -435,7 +506,10 @@ fn directional_keys(prk: &[u8; PSK_SIZE], context: &[u8], initiator: bool) -> (A
     } else {
         (k_s2c, k_c2s)
     };
-    (gcm(&send_key), gcm(&recv_key))
+    Keys {
+        send: gcm(&send_key),
+        recv: gcm(&recv_key),
+    }
 }
 
 // ---- Handshake: initiator (client) ---------------------------------------
@@ -543,10 +617,10 @@ fn array32(b: &[u8]) -> Result<&[u8; 32], Error> {
 // ---- Handshake: responder (server) ---------------------------------------
 
 pub struct Responder {
-    psk: [u8; PSK_SIZE],
-    min: u8,
-    max: u8,
-    caps: u64,
+    pub(crate) psk: [u8; PSK_SIZE],
+    pub(crate) min: u8,
+    pub(crate) max: u8,
+    pub(crate) caps: u64,
 }
 
 impl Responder {
