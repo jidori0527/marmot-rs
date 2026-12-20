@@ -48,6 +48,7 @@ static S_CC_MODE: AtomicU64 = AtomicU64::new(0);
 static S_DIRECTS: AtomicU64 = AtomicU64::new(0);
 static S_DIRECT_TX: AtomicU64 = AtomicU64::new(0);
 static S_DIRECT_RX: AtomicU64 = AtomicU64::new(0);
+static S_PATHS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_ERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static LOGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -94,15 +95,18 @@ fn json_escape(s: &str) -> String {
 }
 
 pub fn stats_json() -> String {
+    let paths = S_PATHS_JSON.lock().map(|g| g.clone()).unwrap_or_default();
+    let paths = if paths.is_empty() { "[]".to_string() } else { paths };
     let err = S_ERR
         .lock()
         .ok()
         .and_then(|g| g.clone())
         .unwrap_or_default();
     format!(
-        "{{\"up\":{},\"session\":\"{:08x}\",\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"six_flows\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"err\":\"{}\"}}",
+        "{{\"up\":{},\"session\":\"{:08x}\",\"paths\":{},\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"six_flows\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"err\":\"{}\"}}",
         S_UP.load(Ordering::Relaxed),
         S_SESSION.load(Ordering::Relaxed),
+        paths,
         S_TUN_IN.load(Ordering::Relaxed),
         S_TUN_OUT.load(Ordering::Relaxed),
         S_V6.load(Ordering::Relaxed),
@@ -247,6 +251,24 @@ fn route_domestic(s: &str) -> Option<[u8; 2]> {
     Some([b[0], b[1]])
 }
 
+/// Read the rules text for the core: inline `kind|value|action` lines plus
+/// any `@path` lines (the downloaded rule pack in the app's files dir).
+fn collect_rules(rules_text: &str) -> String {
+    let mut all = String::from(rules_text);
+    for line in rules_text.lines() {
+        if let Some(path) = line.trim().strip_prefix('@') {
+            match std::fs::read_to_string(path) {
+                Ok(t) => {
+                    all.push('\n');
+                    all.push_str(&t);
+                }
+                Err(e) => log(&format!("rules pack {path}: {e}")),
+            }
+        }
+    }
+    all
+}
+
 fn run_tun(
     fd: RawFd,
     server: &str,
@@ -255,10 +277,13 @@ fn run_tun(
     split: &str,
     tun_addr: &str,
     domestic: &str,
+    paths: usize,
+    rules_text: &str,
     stop: Arc<AtomicBool>,
 ) {
     use std::time::Instant as StdInstant;
     use tsubasa_core::netstack::{NetStack, RouteCfg};
+    use tsubasa_core::rules::RuleSet;
     use tsubasa_core::stream::{Config as StreamConfig, Conn};
 
     reset_stats();
@@ -276,7 +301,8 @@ fn run_tun(
         set_err(format!("connect: {e}"));
         return;
     }
-    let mut tunnel = match Tunnel::connect_look(sock, psk, sni, Duration::from_secs(15)) {
+    let paths = paths.clamp(1, tsubasa_core::tunnel::MAX_PATHS);
+    let mut tunnel = match Tunnel::connect_look_paths(sock, psk, sni, Duration::from_secs(15), paths) {
         Ok(t) => t,
         Err(e) => {
             log(&format!("handshake: {e}"));
@@ -287,11 +313,14 @@ fn run_tun(
     S_SESSION.store(tunnel.session.id(), Ordering::Relaxed);
     S_UP.store(true, Ordering::Relaxed);
     log(&format!(
-        "tunnel up: session {:08x} caps {:x}",
+        "tunnel up: session {:08x} caps {:x} paths {}",
         tunnel.session.id(),
-        tunnel.session.caps()
+        tunnel.session.caps(),
+        tunnel.path_count()
     ));
-    let sock_fd = tunnel.raw_fd();
+    if let Ok(mut g) = S_PATHS_JSON.lock() {
+        *g = tunnel.paths_json();
+    }
 
     // The stream layer: TCP connections end in smoltcp and ride as streams;
     // everything else is carried as plain IP packets in DATA frames.
@@ -335,6 +364,20 @@ fn run_tun(
         rule_mode,
         domestic: dom,
     });
+    // Inline manual rules, plus any `@file` lines (the downloaded rule pack,
+    // kept in the app's files dir): read here so a 360k-line pack never
+    // travels over the method channel.
+    let rules_all = collect_rules(rules_text);
+    let parse_at = StdInstant::now();
+    let rules = RuleSet::parse(&rules_all);
+    let rule_count = rules.len();
+    net.set_rules(rules);
+    if rule_count > 0 {
+        log(&format!(
+            "rules: 域名/网段规则 / 规则包 {rule_count} 条（解析 {} ms）",
+            parse_at.elapsed().as_millis()
+        ));
+    }
     let route_msg = if rule_mode {
         match dom {
             Some(cc) => {
@@ -355,6 +398,7 @@ fn run_tun(
 
     let mut buf = [0u8; 4096];
     let mut last_report = StdInstant::now();
+    let mut last_paths_at = StdInstant::now() - Duration::from_secs(10);
     let mut in_pkts = 0u64;
     let mut out_pkts = 0u64;
     let mut v6_skipped = 0u64;
@@ -397,19 +441,20 @@ fn run_tun(
             }
         }
         let wait_ms = if net.flows() > 0 || fetch_job.is_some() { 10 } else { 50 };
-        let mut fds = [
-            libc::pollfd {
-                fd,
+        let mut fds: Vec<libc::pollfd> = Vec::with_capacity(1 + tunnel.path_count());
+        fds.push(libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        for sfd in tunnel.raw_fds() {
+            fds.push(libc::pollfd {
+                fd: sfd,
                 events: libc::POLLIN,
                 revents: 0,
-            },
-            libc::pollfd {
-                fd: sock_fd,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, wait_ms) };
+            });
+        }
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) };
         if rc < 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                 continue;
@@ -474,8 +519,9 @@ fn run_tun(
             }
         }
 
-        if fds[1].revents & libc::POLLIN != 0 {
-            let (ips, streams) = tunnel.poll_mixed(Duration::from_millis(1));
+        let net_ready = fds[1..].iter().any(|p| p.revents & libc::POLLIN != 0);
+        if net_ready {
+            let (ips, streams) = tunnel.poll_mixed(Duration::from_millis(0));
             for ip in ips {
                 out_pkts += 1;
                 rx_bytes += ip.len() as u64;
@@ -560,6 +606,12 @@ fn run_tun(
         S_SFRX_BYTES.store(sfrx_bytes, Ordering::Relaxed);
         S_RAW_TX_BYTES.store(raw_tx_bytes, Ordering::Relaxed);
         S_RAW_RX_BYTES.store(raw_rx_bytes, Ordering::Relaxed);
+        if last_paths_at.elapsed() >= Duration::from_millis(500) {
+            last_paths_at = StdInstant::now();
+            if let Ok(mut g) = S_PATHS_JSON.lock() {
+                *g = tunnel.paths_json();
+            }
+        }
         {
             let st = conn.stats();
             S_RTT_US.store(st.srtt.as_micros() as u64, Ordering::Relaxed);
@@ -592,8 +644,74 @@ fn run_tun(
 mod jni_api {
     use super::*;
     use jni::objects::{JClass, JString};
-    use jni::sys::{jint, jlong};
+    use jni::sys::{jint, jlong, jstring};
     use jni::JNIEnv;
+
+    /// Check one host against the rule set (manual rules + downloaded pack):
+    /// returns {"verdict":"direct|proxy|block"} or {"verdict":""} when no
+    /// domain rule matches (the flow would fall to the address / country set).
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeTryName(
+        mut env: JNIEnv,
+        _class: JClass,
+        rules: JString,
+        host: JString,
+    ) -> jstring {
+        let rules_text: String = env
+            .get_string(&rules)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        let host: String = env
+            .get_string(&host)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        let all = collect_rules(&rules_text);
+        let set = tsubasa_core::rules::RuleSet::parse(&all);
+        let verdict = match if host.is_empty() { None } else { set.domain(&host) } {
+            Some(tsubasa_core::rules::Action::Direct) => "direct",
+            Some(tsubasa_core::rules::Action::Tunnel) => "proxy",
+            Some(tsubasa_core::rules::Action::Block) => "block",
+            None => "",
+        };
+        let out = format!("{{\"verdict\":\"{verdict}\"}}");
+        env.new_string(out)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    /// One QUIC-look handshake against a node: handshake ms, or -1. The app's
+    /// node list latency badge uses this instead of a TCP connect (the node
+    /// listens on UDP only).
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeProbe(
+        mut env: JNIEnv,
+        _class: JClass,
+        server: JString,
+        password: JString,
+        sni: JString,
+    ) -> jint {
+        let server: String = env
+            .get_string(&server)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        let password: String = env
+            .get_string(&password)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        let sni: String = env
+            .get_string(&sni)
+            .map(|s| s.into())
+            .unwrap_or_else(|_| "www.cloudflare.com".to_string());
+        if server.is_empty() || password.is_empty() {
+            return -1;
+        }
+        let psk = tsubasa_core::crypto::derive_psk(password.as_bytes());
+        match tsubasa_core::probe::look_rtt(&server, psk, &sni, Duration::from_millis(1800)) {
+            Some(ms) => ms.min(i32::MAX as u64) as jint,
+            None => -1,
+        }
+    }
 
     #[no_mangle]
     pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeStart(
@@ -606,6 +724,8 @@ mod jni_api {
         split: JString,
         tun_addr: JString,
         domestic: JString,
+        paths: jint,
+        rules: JString,
     ) -> jlong {
         let server: String = env
             .get_string(&server)
@@ -624,6 +744,10 @@ mod jni_api {
             .get_string(&tun_addr)
             .map(|s| s.into())
             .unwrap_or_default();
+        let rules: String = env
+            .get_string(&rules)
+            .map(|s| s.into())
+            .unwrap_or_default();
         let domestic: String = env
             .get_string(&domestic)
             .map(|s| s.into())
@@ -632,7 +756,7 @@ mod jni_api {
         let st = stop.clone();
         let join = std::thread::spawn(move || {
             run_tun(
-                fd, &server, &password, &sni, &split, &tun_addr, &domestic, st,
+                fd, &server, &password, &sni, &split, &tun_addr, &domestic, paths.max(1) as usize, &rules, st,
             )
         });
         let h = Box::new(Session {

@@ -199,9 +199,42 @@ class AppEntry {
 }
 
 /// One sample of the native core's counters and link statistics.
+/// One path of a multi-path session (the core's stats `paths` entry).
+class PathStat {
+  final int id;
+  final bool active;
+  final bool dead;
+  final int rttMs;
+  final double? loss; // 0..1, null until measured
+  final int sent;
+  final int received;
+  const PathStat({
+    required this.id,
+    required this.active,
+    required this.dead,
+    required this.rttMs,
+    this.loss,
+    required this.sent,
+    required this.received,
+  });
+  static PathStat? tryDecode(Object? j) {
+    if (j is! Map) return null;
+    return PathStat(
+      id: (j['id'] as num?)?.toInt() ?? 0,
+      active: j['active'] == true,
+      dead: j['dead'] == true,
+      rttMs: (j['rtt_ms'] as num?)?.toInt() ?? 0,
+      loss: (j['loss'] as num?)?.toDouble(),
+      sent: (j['sent'] as num?)?.toInt() ?? 0,
+      received: (j['received'] as num?)?.toInt() ?? 0,
+    );
+  }
+}
+
 class RustStats {
   final bool up;
   final String session;
+  final List<PathStat> paths;
   final int tunIn;
   final int tunOut;
   final int v6;
@@ -237,6 +270,7 @@ class RustStats {
   const RustStats({
     required this.up,
     required this.session,
+    required this.paths,
     required this.tunIn,
     required this.tunOut,
     required this.v6,
@@ -278,6 +312,10 @@ class RustStats {
       return RustStats(
         up: m['up'] == true,
         session: (m['session'] as String?) ?? '',
+        paths: [
+          for (final p in (m['paths'] is List ? m['paths'] as List : const []))
+            if (PathStat.tryDecode(p) case final PathStat st) st,
+        ],
         tunIn: n('tun_in'),
         tunOut: n('tun_out'),
         v6: n('v6'),
@@ -344,6 +382,40 @@ class RustStats {
   String get transportChannel => 'UDP+BBR';
 }
 
+/// 分流 → 域名规则 (the names desk's rules): a domain suffix / exact name /
+/// keyword or an IP-CIDR matched before the home-country set.  Verdict is
+/// direct / proxy (tunnel) / block.  Persisted as JSON, passed to the Rust
+/// core as `kind|value|verdict` lines on connect.
+class NameRule {
+  String kind; // suffix | exact | keyword | cidr
+  String value;
+  String verdict; // direct | proxy | block
+  NameRule({required this.kind, required this.value, required this.verdict});
+
+  static const kinds = ['suffix', 'exact', 'keyword', 'cidr'];
+  static const rawVerdicts = ['direct', 'proxy', 'block'];
+
+  Map<String, dynamic> toJson() => {
+    'kind': kind,
+    'value': value,
+    'verdict': verdict,
+  };
+
+  static NameRule? fromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final k = (raw['kind'] as String?) ?? '';
+    final v = (raw['verdict'] as String?) ?? '';
+    final value = ((raw['value'] as String?) ?? '').trim();
+    if (!kinds.contains(k) || !rawVerdicts.contains(v) || value.isEmpty) {
+      return null;
+    }
+    return NameRule(kind: k, value: value, verdict: v);
+  }
+
+  /// The line the Rust core's `rules::RuleSet::parse` reads.
+  String get wire => '$kind|$value|$verdict';
+}
+
 class AppState extends ChangeNotifier {
   AppState._();
 
@@ -361,11 +433,23 @@ class AppState extends ChangeNotifier {
   // IPv6: 'block' (default, stays on the phone) or 'tunnel' (route.ipv6 =
   // tunnel: carried when the node's 内网地址 names an IPv6 address).
   String ipv6Mode = 'block';
+  // 域名规则 / IP-CIDR 规则: checked before the home-country set.
+  List<NameRule> nameRules = [];
+
+  // 规则包 (the ten lists at dl.1122275.xyz/rules, downloaded to the app's
+  // files dir and loaded by the core through an `@path` line).
+  static const rulesPackBase = 'https://dl.1122275.xyz/rules';
+  String rulesPackVersion = '';
+  Map<String, int> rulesPackCounts = {};
+  String rulesPackPath = '';
+  bool rulesPackBusy = false;
+  String? _filesDir;
+  int get rulesPackTotal => rulesPackCounts.values.fold(0, (a, b) => a + b);
 
   // Nodes.
   final List<NodeConfig> nodes = [];
   String activeNodeId = '';
-  final Map<String, int> latency = {}; // server → ms of a TCP connect probe
+  final Map<String, int> latency = {}; // server → ms of a look-handshake probe
 
   NodeConfig? get activeNode {
     for (final n in nodes) {
@@ -386,6 +470,10 @@ class AppState extends ChangeNotifier {
   List<String> subNodeIds = [];
   String subUpdated = '';
 
+  // 流量账本: day key (yyyy-mm-dd) -> [up, down, directUp, directDown] bytes.
+  Map<String, List<int>> trafficDays = {};
+  DateTime? _ledgerSavedAt;
+
   // Connection.
   bool running = false;
   bool busy = false;
@@ -401,6 +489,8 @@ class AppState extends ChangeNotifier {
   double upKbps = 0;
   int _lastTxBytes = 0;
   int _lastRxBytes = 0;
+  int _lastDirectTx = 0;
+  int _lastDirectRx = 0;
   DateTime? _lastSampleAt;
 
   Timer? _tick;
@@ -420,6 +510,58 @@ class AppState extends ChangeNotifier {
     final dm = (sp.getString('domestic') ?? 'cn').trim().toLowerCase();
     domestic = dm.isEmpty ? 'cn' : dm;
     ipv6Mode = sp.getString('ipv6') == 'tunnel' ? 'tunnel' : 'block';
+    rulesPackVersion = sp.getString('rules_pack_version') ?? '';
+    rulesPackCounts = {};
+    try {
+      final raw = sp.getString('rules_pack_counts');
+      if (raw != null && raw.isNotEmpty) {
+        final m = jsonDecode(raw);
+        if (m is Map) {
+          rulesPackCounts = {
+            for (final e in m.entries)
+              '${e.key}': (e.value as num?)?.toInt() ?? 0,
+          };
+        }
+      }
+    } catch (_) {}
+    trafficDays = {};
+    try {
+      final raw = sp.getString('traffic_days');
+      if (raw != null && raw.isNotEmpty) {
+        final m = jsonDecode(raw);
+        if (m is Map) {
+          for (final e in m.entries) {
+            final v = e.value;
+            if (v is List) {
+              final l = [for (final x in v.take(4)) (x as num?)?.toInt() ?? 0];
+              while (l.length < 4) l.add(0);
+              trafficDays['${e.key}'] = l;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    rulesPackPath = '';
+    try {
+      final dir = await appFilesDir();
+      if (dir.isNotEmpty) {
+        final f = File('$dir/rules_pack.txt');
+        if (f.existsSync()) rulesPackPath = f.path;
+      }
+    } catch (_) {}
+    nameRules = [];
+    final rawRules = sp.getString('name_rules');
+    if (rawRules != null && rawRules.isNotEmpty) {
+      try {
+        final list = jsonDecode(rawRules);
+        if (list is List) {
+          for (final e in list) {
+            final r = NameRule.fromJson(e);
+            if (r != null) nameRules.add(r);
+          }
+        }
+      } catch (_) {}
+    }
     perAppMode = sp.getString('per_app_mode') ?? 'off';
     perApp = sp.getStringList('per_app') ?? [];
     subUrl = sp.getString('sub_url') ?? '';
@@ -505,6 +647,164 @@ class AppState extends ChangeNotifier {
   }
 
   /// 换出站模式等需要按新配置重来的地方：断开再连（同一个 VPN 权限）。
+  /// The rules text sent to `nativeStart` (one `kind|value|verdict` per line),
+  /// ending with an `@<path>` line for the downloaded rules pack if present.
+  String get rulesWire {
+    final lines = nameRules.map((r) => r.wire).toList();
+    if (rulesPackPath.isNotEmpty && File(rulesPackPath).existsSync()) {
+      lines.add('@$rulesPackPath');
+    }
+    return lines.join('\n');
+  }
+
+  /// 域名查询: the core checks one host against the manual rules + pack;
+  /// returns "direct", "proxy", "block" or "" (no domain rule).
+  Future<String> tryNameRule(String host) async {
+    final h = host.trim().toLowerCase();
+    if (h.isEmpty) return '';
+    try {
+      final raw =
+          await _ch.invokeMethod<String>('tryName', {
+            'rules': rulesWire,
+            'host': h,
+          }) ??
+          '{}';
+      final m = jsonDecode(raw);
+      if (m is Map) return '${m['verdict'] ?? ''}';
+    } catch (_) {}
+    return '';
+  }
+
+  Future<String> appFilesDir() async {
+    if (_filesDir != null) return _filesDir!;
+    try {
+      final d = await _ch.invokeMethod<String>('filesDir') ?? '';
+      _filesDir = d;
+      return d;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  Future<List<int>> _packFetch(HttpClient c, String url) async {
+    final req = await c
+        .getUrl(Uri.parse(url))
+        .timeout(const Duration(seconds: 20));
+    final resp = await req.close().timeout(const Duration(seconds: 30));
+    if (resp.statusCode != 200) {
+      await resp.drain<void>();
+      throw HttpException('HTTP ${resp.statusCode}');
+    }
+    final out = <int>[];
+    await for (final chunk in resp.timeout(const Duration(seconds: 60))) {
+      out.addAll(chunk);
+    }
+    return out;
+  }
+
+  /// Download the ten rule lists (gfw / proxy / apple / ... from the site's
+  /// /rules manifest), write them as `suffix|domain|verdict` lines to
+  /// files/rules_pack.txt, remember version/counts. Returns "" or an error.
+  Future<String> refreshRulesPack() async {
+    if (rulesPackBusy) return '正在更新中';
+    rulesPackBusy = true;
+    notifyListeners();
+    try {
+      final dir = await appFilesDir();
+      if (dir.isEmpty) return '取不到应用目录';
+      final listDir = Directory('$dir/lists');
+      if (!listDir.existsSync()) listDir.createSync(recursive: true);
+      final client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 15)
+        ..userAgent = 'yamabiko-rs';
+      try {
+        final mRaw = await _packFetch(client, '$rulesPackBase/manifest.json');
+        final m = jsonDecode(utf8.decode(mRaw));
+        if (m is! Map) return '规则包清单格式不对';
+        final lists = m['lists'] is List ? m['lists'] as List : const [];
+        final counts = <String, int>{};
+        final buf = StringBuffer();
+        for (final e in lists) {
+          if (e is! Map) continue;
+          final file = '${e['file'] ?? ''}';
+          if (file.isEmpty) continue;
+          final verdict = '${e['verdict'] ?? 'proxy'}';
+          final f = File('${listDir.path}/$file');
+          String body;
+          try {
+            final bytes = await _packFetch(client, '$rulesPackBase/$file');
+            body = utf8.decode(bytes, allowMalformed: true);
+            final tmp = File('${f.path}.tmp');
+            tmp.writeAsStringSync(body, flush: true);
+            tmp.renameSync(f.path);
+          } catch (_) {
+            if (f.existsSync()) {
+              body = f.readAsStringSync();
+            } else {
+              continue;
+            }
+          }
+          counts[file] = (e['count'] as num?)?.toInt() ?? 0;
+          final lines = _parsePackList(body, verdict);
+          buf.write(lines);
+        }
+        final pack = File('$dir/rules_pack.txt');
+        final tmp = File('${pack.path}.tmp');
+        tmp.writeAsStringSync(buf.toString(), flush: true);
+        tmp.renameSync(pack.path);
+        rulesPackPath = pack.path;
+        rulesPackVersion = '${m['version'] ?? ''}';
+        if (counts.isNotEmpty) rulesPackCounts = counts;
+        final sp = await SharedPreferences.getInstance();
+        await sp.setString('rules_pack_version', rulesPackVersion);
+        await sp.setString('rules_pack_counts', jsonEncode(rulesPackCounts));
+        notifyListeners();
+        if (isConnected) await restart();
+        return '';
+      } finally {
+        client.close(force: true);
+      }
+    } catch (e) {
+      return '$e';
+    } finally {
+      rulesPackBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// One YAML list ("payload:\n  - '+.example.com'") to `kind|value|verdict`
+  /// lines: `+.` is a suffix, a bare name is exact.
+  static String _parsePackList(String body, String verdict) {
+    final out = StringBuffer();
+    final re = RegExp(r"^\s*-\s*'?([^'\s]+)'?\s*$");
+    for (final raw in body.split('\n')) {
+      final m = re.firstMatch(raw);
+      if (m == null) continue;
+      var v = m.group(1)!;
+      if (v == 'payload:') continue;
+      var kind = 'exact';
+      if (v.startsWith('+.')) {
+        kind = 'suffix';
+        v = v.substring(2);
+      }
+      if (v.isEmpty) continue;
+      out.writeln('$kind|${v.toLowerCase()}|$verdict');
+    }
+    return out.toString();
+  }
+
+  /// Replace the 域名规则 list, persist it and reconnect if connected.
+  Future<void> setNameRules(List<NameRule> rules) async {
+    nameRules = List<NameRule>.from(rules);
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString(
+      'name_rules',
+      jsonEncode(nameRules.map((r) => r.toJson()).toList()),
+    );
+    if (isConnected) await restart();
+  }
+
   Future<void> restart() async {
     if (busy) return;
     await stop();
@@ -863,30 +1163,30 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// TCP connect round-trip to every node's server (direct — the app itself
-  /// is never inside the tunnel).
+  /// One QUIC-look handshake to every node's server (protocol-level probe,
+  /// the node only listens on UDP).  The Rust side times the handshake;
+  /// `-1` means no answer.  Probes run in parallel.
   Future<void> probeLatencies() async {
-    for (final n in nodes) {
-      final i = n.server.lastIndexOf(':');
-      if (i <= 0) continue;
-      final host = n.server.substring(0, i);
-      final port = int.tryParse(n.server.substring(i + 1));
-      if (port == null) continue;
-      try {
-        final sw = Stopwatch()..start();
-        final sock = await Socket.connect(
-          host,
-          port,
-          timeout: const Duration(seconds: 3),
-        );
-        sw.stop();
-        sock.destroy();
-        latency[n.server] = sw.elapsedMilliseconds;
-      } catch (_) {
-        latency[n.server] = -1;
-      }
-      notifyListeners();
-    }
+    if (nodes.isEmpty) return;
+    await Future.wait(
+      nodes.map((n) async {
+        if (n.server.isEmpty || n.password.isEmpty) {
+          latency[n.server] = -1;
+          return;
+        }
+        try {
+          final ms = await _ch.invokeMethod<int>('probe', {
+            'server': n.server,
+            'password': n.password,
+            'sni': n.sni,
+          });
+          latency[n.server] = (ms ?? -1) > 0 ? ms! : -1;
+        } catch (_) {
+          latency[n.server] = -1;
+        }
+        notifyListeners();
+      }),
+    );
   }
 
   Future<void> start() async {
@@ -929,6 +1229,8 @@ class AppState extends ChangeNotifier {
         'perAppMode': perAppMode,
         'perApp': perAppMode == 'off' ? <String>[] : perApp,
         'split': split == SplitMode.global ? 'global' : 'rule',
+        'paths': node.paths,
+        'rules': rulesWire,
       });
       if (ok == true) {
         running = true;
@@ -979,7 +1281,58 @@ class AppState extends ChangeNotifier {
     upKbps = 0;
     _lastTxBytes = 0;
     _lastRxBytes = 0;
+    _lastDirectTx = 0;
+    _lastDirectRx = 0;
     _lastSampleAt = null;
+  }
+
+  static String dayKey(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  /// Today's [up, down, directUp, directDown] bytes.
+  List<int> get todayTraffic =>
+      trafficDays[dayKey(DateTime.now())] ?? const [0, 0, 0, 0];
+
+  /// Sum over the last [days] days (today included).
+  List<int> trafficWindow(int days) {
+    final out = [0, 0, 0, 0];
+    final now = DateTime.now();
+    for (var i = 0; i < days; i++) {
+      final k = dayKey(now.subtract(Duration(days: i)));
+      final v = trafficDays[k];
+      if (v == null) continue;
+      for (var j = 0; j < 4; j++) {
+        out[j] += j < v.length ? v[j] : 0;
+      }
+    }
+    return out;
+  }
+
+  void _addTraffic(int up, int down, int directUp, int directDown) {
+    if (up <= 0 && down <= 0) return;
+    final k = dayKey(DateTime.now());
+    final v = trafficDays[k] ?? [0, 0, 0, 0];
+    v[0] += up;
+    v[1] += down;
+    v[2] += directUp;
+    v[3] += directDown;
+    trafficDays[k] = v;
+    // Drop days older than 60 so the map stays small.
+    final cutoff = dayKey(DateTime.now().subtract(const Duration(days: 60)));
+    trafficDays.removeWhere((key, _) => key.compareTo(cutoff) < 0);
+    final now = DateTime.now();
+    if (_ledgerSavedAt == null ||
+        now.difference(_ledgerSavedAt!).inSeconds >= 15) {
+      _ledgerSavedAt = now;
+      _saveLedger();
+    }
+  }
+
+  Future<void> _saveLedger() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString('traffic_days', jsonEncode(trafficDays));
+    } catch (_) {}
   }
 
   Future<void> _poll() async {
@@ -1017,6 +1370,15 @@ class AppState extends ChangeNotifier {
             : s.rxBytes;
         upKbps = tx / dt / 1024;
         downKbps = rx / dt / 1024;
+        final dtx = s.directTx >= _lastDirectTx
+            ? s.directTx - _lastDirectTx
+            : s.directTx;
+        final drx = s.directRx >= _lastDirectRx
+            ? s.directRx - _lastDirectRx
+            : s.directRx;
+        _lastDirectTx = s.directTx;
+        _lastDirectRx = s.directRx;
+        _addTraffic(tx, rx, dtx, drx);
         upHistory.add(upKbps);
         downHistory.add(downKbps);
         while (downHistory.length > 120) {

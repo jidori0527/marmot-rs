@@ -31,6 +31,7 @@ class TrafficPage extends StatelessWidget {
                     _SessionCard(s: s),
                     _SpeedCard(s: s),
                     _BreakdownCard(s: s),
+                    _LedgerCard(s: s),
                   ],
                 ),
               ),
@@ -341,4 +342,71 @@ class _BreakdownCard extends StatelessWidget {
 String _fmtSpeed(double kbps) {
   if (kbps < 1024) return '${kbps.round()} KB/s';
   return '${(kbps / 1024).toStringAsFixed(2)} MB/s';
+}
+
+/// 流量账本 (today / 7 days / 30 days), accumulated by AppState from the
+/// core's byte counters and kept in shared preferences.
+class _LedgerCard extends StatelessWidget {
+  final AppState s;
+  const _LedgerCard({required this.s});
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = [
+      ('今日', s.trafficWindow(1)),
+      ('近 7 天', s.trafficWindow(7)),
+      ('近 30 天', s.trafficWindow(30)),
+    ];
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionHeader('流量账本', trailing: '按天累计'),
+          const SizedBox(height: 10),
+          for (final r in rows)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 7),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 76,
+                    child: Text(
+                      r.$1,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Text(
+                      '↓ ${formatBytes(r.$2[1])} · ↑ ${formatBytes(r.$2[0])}',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                  Text(
+                    (r.$2[2] + r.$2[3]) > 0
+                        ? '直连 ${formatBytes(r.$2[2] + r.$2[3])}'
+                        : '',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: YamabikoColors.muted(context),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          const SizedBox(height: 6),
+          Text(
+            '按设备本地日期累计 TUN 上下行；直连包含家乡国家网段 / 直连规则的本机直拨字节。',
+            style: TextStyle(
+              fontSize: 11,
+              height: 1.5,
+              color: YamabikoColors.muted(context),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }

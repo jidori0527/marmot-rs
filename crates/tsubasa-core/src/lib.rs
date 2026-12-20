@@ -9,6 +9,8 @@ pub mod direct;
 pub mod frame;
 pub mod hybrid;
 pub mod mimic;
+pub mod probe;
+pub mod rules;
 pub mod netstack;
 pub mod stream;
 pub mod tunnel;

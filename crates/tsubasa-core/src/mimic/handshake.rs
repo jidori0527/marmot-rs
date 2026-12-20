@@ -227,8 +227,37 @@ impl ClientHandshake {
         quic_params: Vec<u8>,
         shape: Shape,
     ) -> Result<(ClientHandshake, Vec<Vec<u8>>), QuicError> {
+        Self::start_with_path(tmpl, psk, server_name, quic_params, shape, None)
+    }
+
+    /// Start the handshake of a further path of an existing session: the
+    /// same ClientHello, with the session id and path in the hybrid init's
+    /// fields (`crypto.PathJoin`), so the server opens path `path` for it.
+    pub fn start_path(
+        tmpl: &Template,
+        psk: [u8; 32],
+        server_name: &str,
+        quic_params: Vec<u8>,
+        shape: Shape,
+        sid: u32,
+        path: u8,
+    ) -> Result<(ClientHandshake, Vec<Vec<u8>>), QuicError> {
+        Self::start_with_path(tmpl, psk, server_name, quic_params, shape, Some((sid, path)))
+    }
+
+    fn start_with_path(
+        tmpl: &Template,
+        psk: [u8; 32],
+        server_name: &str,
+        quic_params: Vec<u8>,
+        shape: Shape,
+        join: Option<(u32, u8)>,
+    ) -> Result<(ClientHandshake, Vec<Vec<u8>>), QuicError> {
         let mut rng = StdRng::from_entropy();
-        let hybrid = HybridInitiator::new(psk);
+        let mut hybrid = HybridInitiator::new(psk);
+        if let Some((sid, path)) = join {
+            hybrid.for_path(sid, path);
+        }
         let payload_len = ECH_PAYLOAD_LENS[rng.gen_range(0..4)];
         let init = hybrid
             .init(payload_len - ECH_NONCE_LEN)

@@ -1,0 +1,364 @@
+//! The names desk's rules: a small list of domain / address rules the route
+//! decision checks before the home-country set (trial's 分流 → 域名规则):
+//! `kind|value|action`, one per line, where kind is suffix / exact / keyword /
+//! cidr and action is direct / proxy / block.  The Android app stores the
+//! rules, passes their text to `nativeStart`, and the stack sniffs a flow's
+//! first bytes (TLS SNI, HTTP Host, DNS query) before deciding its way.
+
+use std::collections::HashMap;
+use std::net::Ipv4Addr;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Suffix,
+    Exact,
+    Keyword,
+    Cidr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Direct,
+    Tunnel,
+    Block,
+}
+
+#[derive(Clone, Debug)]
+pub struct Rule {
+    pub kind: Kind,
+    pub value: String,
+    pub action: Action,
+}
+
+#[derive(Default, Clone, Debug)]
+pub struct RuleSet {
+    exact: HashMap<String, Action>,
+    suffix: HashMap<String, Action>,
+    keywords: Vec<(String, Action)>,
+    cidrs: Vec<(u32, u32, Action)>, // (network, mask, action)
+}
+
+impl RuleSet {
+    /// Parse the rules text (`kind|value|action` lines); bad lines are
+    /// skipped so a typo in the editor never takes the tunnel down.  The
+    /// maps keep a 360k-line rule pack cheap: a host is a few hash lookups.
+    pub fn parse(text: &str) -> RuleSet {
+        let mut set = RuleSet::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut it = line.split('|');
+            let (Some(k), Some(v), Some(a)) = (it.next(), it.next(), it.next()) else {
+                continue;
+            };
+            let value = v.trim().trim_end_matches('.').to_ascii_lowercase();
+            if value.is_empty() {
+                continue;
+            }
+            let action = match a.trim().to_ascii_lowercase().as_str() {
+                "direct" => Action::Direct,
+                "proxy" | "tunnel" => Action::Tunnel,
+                "block" => Action::Block,
+                _ => continue,
+            };
+            let kind = k.trim().to_ascii_lowercase();
+            match kind.as_str() {
+                "exact" => {
+                    set.exact.entry(value).or_insert(action);
+                }
+                "suffix" => {
+                    set.suffix.entry(value).or_insert(action);
+                }
+                "keyword" => set.keywords.push((value, action)),
+                "cidr" => {
+                    if let Some((net, mask)) = parse_cidr(&value) {
+                        set.cidrs.push((net, mask, action));
+                    }
+                }
+                _ => {}
+            }
+        }
+        set
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn len(&self) -> usize {
+        self.exact.len() + self.suffix.len() + self.keywords.len() + self.cidrs.len()
+    }
+
+    /// The first matching domain rule for `host` (lowercased, port removed):
+    /// exact name, then the longest matching suffix (walking the labels),
+    /// then keywords.
+    pub fn domain(&self, host: &str) -> Option<Action> {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        if let Some(a) = self.exact.get(&host) {
+            return Some(*a);
+        }
+        let mut cur = host.as_str();
+        loop {
+            if let Some(a) = self.suffix.get(cur) {
+                return Some(*a);
+            }
+            match cur.find('.') {
+                Some(i) => cur = &cur[i + 1..],
+                None => break,
+            }
+        }
+        for (k, a) in &self.keywords {
+            if host.contains(k.as_str()) {
+                return Some(*a);
+            }
+        }
+        None
+    }
+
+    /// The first matching IP-CIDR rule for an IPv4 destination.
+    pub fn ipv4(&self, ip: Ipv4Addr) -> Option<Action> {
+        let a = u32::from(ip);
+        self.cidrs
+            .iter()
+            .find(|(net, mask, _)| a & *mask == *net)
+            .map(|(_, _, action)| *action)
+    }
+}
+
+fn parse_cidr(s: &str) -> Option<(u32, u32)> {
+    let (addr, bits) = s.split_once('/')?;
+    let ip: Ipv4Addr = addr.parse().ok()?;
+    let bits: u32 = bits.parse().ok()?;
+    if bits > 32 {
+        return None;
+    }
+    let mask = if bits == 0 { 0 } else { !0u32 << (32 - bits) };
+    Some((u32::from(ip) & mask, mask))
+}
+
+/// What a flow's first bytes say about its name.
+pub enum Sniff {
+    /// Not enough bytes yet; wait for the app to send more.
+    NeedMore,
+    /// Done: Some(host) found, or None for a protocol without a host name.
+    Done(Option<String>),
+}
+
+/// Look for a host name in a flow's first bytes: TLS ClientHello SNI, an
+/// HTTP request's Host header, or a DNS-over-TCP query's question name.
+pub fn sniff(bytes: &[u8], port: u16) -> Sniff {
+    if bytes.is_empty() {
+        return Sniff::NeedMore;
+    }
+    match bytes[0] {
+        0x16 if bytes.len() >= 2 && bytes[1] == 0x03 => sniff_tls(bytes),
+        _ if port == 53 => sniff_dns_tcp(bytes),
+        b if matches!(
+            b,
+            b'G' | b'P' | b'H' | b'C' | b'O' | b'D'
+        ) => sniff_http(bytes),
+        _ => Sniff::Done(None),
+    }
+}
+
+fn sniff_http(b: &[u8]) -> Sniff {
+    let head_end = b.windows(4).position(|w| w == b"\r\n\r\n");
+    if head_end.is_none() && b.len() < 8192 {
+        return Sniff::NeedMore;
+    }
+    let end = head_end.unwrap_or(b.len());
+    let head = &b[..end];
+    let text = String::from_utf8_lossy(head);
+    for line in text.split("\r\n").skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.eq_ignore_ascii_case("host") {
+                let host = v.trim().split(':').next().unwrap_or("").trim().to_string();
+                if !host.is_empty() {
+                    return Sniff::Done(Some(host));
+                }
+            }
+        }
+    }
+    Sniff::Done(None)
+}
+
+fn sniff_tls(b: &[u8]) -> Sniff {
+    if b.len() < 5 {
+        return Sniff::NeedMore;
+    }
+    let rec_len = u16::from_be_bytes([b[3], b[4]]) as usize;
+    if b.len() < 5 + rec_len {
+        if rec_len > 16384 {
+            return Sniff::Done(None);
+        }
+        return Sniff::NeedMore;
+    }
+    let rec = &b[5..5 + rec_len];
+    if rec.is_empty() || rec[0] != 0x01 {
+        return Sniff::Done(None);
+    }
+    if rec.len() < 4 {
+        return Sniff::Done(None);
+    }
+    let len = ((rec[1] as usize) << 16) | ((rec[2] as usize) << 8) | rec[3] as usize;
+    if rec.len() < 4 + len {
+        return Sniff::Done(None);
+    }
+    let ch = &rec[4..4 + len];
+    if ch.len() < 38 {
+        return Sniff::Done(None);
+    }
+    let mut p = 34;
+    let sid = ch[p] as usize;
+    p += 1 + sid;
+    if p + 2 > ch.len() {
+        return Sniff::Done(None);
+    }
+    let csl = u16::from_be_bytes([ch[p], ch[p + 1]]) as usize;
+    p += 2 + csl;
+    if p >= ch.len() {
+        return Sniff::Done(None);
+    }
+    let cml = ch[p] as usize;
+    p += 1 + cml;
+    if p + 2 > ch.len() {
+        return Sniff::Done(None);
+    }
+    let ext_len = u16::from_be_bytes([ch[p], ch[p + 1]]) as usize;
+    p += 2;
+    let end = (p + ext_len).min(ch.len());
+    while p + 4 <= end {
+        let et = u16::from_be_bytes([ch[p], ch[p + 1]]);
+        let el = u16::from_be_bytes([ch[p + 2], ch[p + 3]]) as usize;
+        p += 4;
+        if p + el > end {
+            break;
+        }
+        if et == 0x0000 {
+            let e = &ch[p..p + el];
+            if e.len() >= 5 {
+                let list_len = u16::from_be_bytes([e[0], e[1]]) as usize;
+                let mut q = 2;
+                let list_end = (2 + list_len).min(e.len());
+                while q + 3 <= list_end {
+                    let nt = e[q];
+                    let nl = u16::from_be_bytes([e[q + 1], e[q + 2]]) as usize;
+                    q += 3;
+                    if q + nl > list_end {
+                        break;
+                    }
+                    if nt == 0 {
+                        let host = String::from_utf8_lossy(&e[q..q + nl]).to_string();
+                        if !host.is_empty() {
+                            return Sniff::Done(Some(host));
+                        }
+                    }
+                    q += nl;
+                }
+            }
+            return Sniff::Done(None);
+        }
+        p += el;
+    }
+    Sniff::Done(None)
+}
+
+fn sniff_dns_tcp(b: &[u8]) -> Sniff {
+    if b.len() < 3 {
+        return Sniff::NeedMore;
+    }
+    let len = u16::from_be_bytes([b[0], b[1]]) as usize;
+    if b.len() < 2 + len {
+        return Sniff::NeedMore;
+    }
+    let msg = &b[2..2 + len];
+    if msg.len() < 12 {
+        return Sniff::Done(None);
+    }
+    let qd = u16::from_be_bytes([msg[4], msg[5]]) as usize;
+    if qd == 0 {
+        return Sniff::Done(None);
+    }
+    let mut p = 12;
+    let mut labels = Vec::new();
+    while p < msg.len() {
+        let l = msg[p] as usize;
+        p += 1;
+        if l == 0 {
+            break;
+        }
+        if l & 0xc0 != 0 || p + l > msg.len() {
+            return Sniff::Done(None);
+        }
+        labels.push(String::from_utf8_lossy(&msg[p..p + l]).to_string());
+        p += l;
+    }
+    if labels.is_empty() {
+        return Sniff::Done(None);
+    }
+    Sniff::Done(Some(labels.join(".")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_rules_and_matches() {
+        let r = RuleSet::parse(
+            "suffix|Example.com|direct\nkeyword|ads|block\nexact|a.b.c|proxy\ncidr|10.0.0.0/8|direct\n",
+        );
+        assert_eq!(r.len(), 4);
+        assert_eq!(r.domain("www.example.com"), Some(Action::Direct));
+        assert_eq!(r.domain("example.com"), Some(Action::Direct));
+        assert_eq!(r.domain("notexample.com"), None);
+        assert_eq!(r.domain("x.ads.y"), Some(Action::Block));
+        assert_eq!(r.domain("a.b.c"), Some(Action::Tunnel));
+        assert_eq!(r.ipv4("10.1.2.3".parse().unwrap()), Some(Action::Direct));
+        assert_eq!(r.ipv4("11.1.2.3".parse().unwrap()), None);
+    }
+
+    #[test]
+    fn sniffs_http_host() {
+        let req = b"GET / HTTP/1.1\r\nHost: www.Example.org:8080\r\n\r\n";
+        match sniff(req, 80) {
+            Sniff::Done(Some(h)) => assert_eq!(h, "www.Example.org"),
+            _ => panic!("no host"),
+        }
+    }
+
+    #[test]
+    fn sniffs_tls_sni() {
+        // Minimal ClientHello with one extension: server_name = example.net.
+        let host = b"example.net";
+        let ll = (host.len() + 3) as u16;
+        let mut sn = ll.to_be_bytes().to_vec();
+        sn.push(0);
+        sn.extend_from_slice(&(host.len() as u16).to_be_bytes());
+        sn.extend_from_slice(host);
+        let mut ext = Vec::new();
+        ext.extend_from_slice(&0u16.to_be_bytes()); // server_name type
+        ext.extend_from_slice(&(sn.len() as u16).to_be_bytes());
+        ext.extend_from_slice(&sn);
+        let mut body = vec![0x03, 0x03];
+        body.extend_from_slice(&[0u8; 32]);
+        body.push(0); // session id
+        body.extend_from_slice(&[0, 2, 0, 0]); // cipher suites
+        body.push(1);
+        body.push(0); // compression
+        body.extend_from_slice(&(ext.len() as u16).to_be_bytes());
+        body.extend_from_slice(&ext);
+        let mut rec = vec![0x01];
+        rec.extend_from_slice(&(body.len() as u32).to_be_bytes()[1..]);
+        rec.extend_from_slice(&body);
+        let mut msg = vec![0x16, 0x03, 0x01];
+        msg.extend_from_slice(&(rec.len() as u16).to_be_bytes());
+        msg.extend_from_slice(&rec);
+        match sniff(&msg, 443) {
+            Sniff::Done(Some(h)) => assert_eq!(h, "example.net"),
+            other => panic!("no sni: {}", matches!(other, Sniff::NeedMore)),
+        }
+    }
+}

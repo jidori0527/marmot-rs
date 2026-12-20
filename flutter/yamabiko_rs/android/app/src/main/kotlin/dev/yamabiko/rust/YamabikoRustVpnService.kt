@@ -29,6 +29,8 @@ class YamabikoRustVpnService : VpnService() {
         val split = intent?.getStringExtra("split") ?: "rule"
         val tunAddr = intent?.getStringExtra("tunAddr") ?: ""
         val domestic = intent?.getStringExtra("domestic") ?: "cn"
+        val paths = intent?.getIntExtra("paths", 1) ?: 1
+        val rules = intent?.getStringExtra("rules") ?: ""
         if (server.isEmpty() || password.isEmpty()) {
             Log.e(TAG, "missing server/password")
             stopSelf()
@@ -108,7 +110,7 @@ class YamabikoRustVpnService : VpnService() {
             return START_NOT_STICKY
         }
         tun = pfd
-        handle = RustTunnel.nativeStart(pfd.fd, server, password, sni, split, tunAddr.trim(), domestic)
+        handle = RustTunnel.nativeStart(pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules)
         isUp = handle != 0L
         Log.i(TAG, "tunnel started handle=$handle fd=${pfd.fd}")
         return START_STICKY

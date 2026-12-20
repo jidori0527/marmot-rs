@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'app_state.dart';
 import 'design_page.dart';
 import 'geo.dart';
+import 'ip_lookup_page.dart';
 import 'logs_page.dart';
 import 'per_app_page.dart';
 import 'split_page.dart';
@@ -165,6 +166,12 @@ class _SettingsPageState extends State<SettingsPage> {
                               title: '分应用代理',
                               subtitle: _perAppLine(s),
                               onTap: () => _push(const PerAppPage()),
+                            ),
+                            _Entry(
+                              icon: Icons.travel_explore,
+                              title: 'IP 归属查询',
+                              subtitle: '查 IP 的国家 / 城市 / 运营商（ip-api.com）',
+                              onTap: () => _push(const IpLookupPage()),
                             ),
                           ],
                         ),

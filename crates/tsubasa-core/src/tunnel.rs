@@ -1,27 +1,161 @@
-//! The client data plane: a UDP socket, the handshake, and the session, for
+//! The client data plane: UDP sockets, the handshake, and the session, for
 //! carrying IP packets both ways (the "tunnel"). The Android host plugs a
 //! VpnService TUN fd in where the CLI plugs its own socket loop.
+//!
+//! Several paths: `connect_look_paths` opens one UDP socket per path (a flow
+//! of its own) and makes the extra paths known to the server with the QUIC
+//! look's path handshake (`crypto.PathJoin`).  Frames are sealed with the
+//! path's id in the session counter (`Session::seal_path`) and rotate over the
+//! sockets; per-path reports come back as ACK frames, which feed the path
+//! cards (`path_stats`).
 
+use std::collections::VecDeque;
 use std::io;
 use std::net::UdpSocket;
 use std::os::fd::{AsRawFd, RawFd};
 use std::time::{Duration, Instant};
 
-use crate::crypto::Session;
+use crate::crypto::{self, Session};
 use crate::frame::{self, Frame};
 use crate::mimic::{chrome_quic, chrome_quic_params, ClientHandshake, DataShaper, Shape};
 
 /// The largest IP packet a DATA frame may carry (payload only).
 pub const MAX_IP_PACKET: usize = 1500;
+/// The most paths one session may open (crypto::MAX_PATHS is 16; the app's
+/// parallel-connection setting stops at 8).
+pub const MAX_PATHS: usize = 8;
+const SEND_KEEP: usize = 512;
+const LOSS_TAU_S: f64 = 15.0;
+
+/// What one path looks like to the UI (trial's PathStat JSON).
+#[derive(Clone, Debug)]
+pub struct PathStat {
+    pub id: u8,
+    pub active: bool,
+    pub dead: bool,
+    pub rtt_ms: u64,
+    pub loss: Option<f64>,
+    pub sent: u64,
+    pub received: u64,
+}
+
+struct PathState {
+    sent: u64,
+    recv: u64,
+    recv_bytes: u64,
+    high_ctr: u64,
+    high_at: Option<Instant>,
+    recv_owed: bool,
+    /// Recent sends as (counter, when) for matching ACK reports to a round trip.
+    sends: VecDeque<(u64, Instant)>,
+    rtt_us: u64,
+    min_rtt_us: u64,
+    last_ack_number: Option<u64>,
+    last_ack_packets: u64,
+    last_ack_bytes: u64,
+    loss_sent: f64,
+    loss_recv: f64,
+    loss_at: Option<Instant>,
+    loss: Option<f64>,
+    last_send: Option<Instant>,
+    last_heard: Option<Instant>,
+}
+
+impl PathState {
+    fn new() -> Self {
+        PathState {
+            sent: 0,
+            recv: 0,
+            recv_bytes: 0,
+            high_ctr: 0,
+            high_at: None,
+            recv_owed: false,
+            sends: VecDeque::new(),
+            rtt_us: 0,
+            min_rtt_us: 0,
+            last_ack_number: None,
+            last_ack_packets: 0,
+            last_ack_bytes: 0,
+            loss_sent: 0.0,
+            loss_recv: 0.0,
+            loss_at: None,
+            loss: None,
+            last_send: None,
+            last_heard: None,
+        }
+    }
+
+    fn note_send(&mut self, ctr: u64, now: Instant) {
+        self.sent += 1;
+        self.last_send = Some(now);
+        if self.sends.len() >= SEND_KEEP {
+            self.sends.pop_front();
+        }
+        self.sends.push_back((ctr, now));
+    }
+
+    fn on_ack(&mut self, counter: u64, packets: u64, bytes: u64, held_us: u32, now: Instant) {
+        let number = crypto::parse_counter(counter).number;
+        let mut sent_at = None;
+        for &(c, t) in self.sends.iter().rev() {
+            if c == counter {
+                sent_at = Some(t);
+                break;
+            }
+        }
+        if let Some(at) = sent_at {
+            let elapsed = now.saturating_duration_since(at);
+            let hold = Duration::from_micros(held_us as u64);
+            let rtt = elapsed.saturating_sub(hold).max(Duration::from_micros(1));
+            let us = rtt.as_micros().min(u64::MAX as u128) as u64;
+            self.rtt_us = us;
+            if self.min_rtt_us == 0 || us < self.min_rtt_us {
+                self.min_rtt_us = us;
+            }
+        }
+        let reordered = self
+            .last_ack_number
+            .map(|n| number < n)
+            .unwrap_or(false)
+            || packets < self.last_ack_packets
+            || bytes < self.last_ack_bytes;
+        if !reordered {
+            if let Some(prev) = self.last_ack_number {
+                if let Some(at) = self.loss_at {
+                    let decay = (-now.saturating_duration_since(at).as_secs_f64() / LOSS_TAU_S).exp();
+                    self.loss_sent *= decay;
+                    self.loss_recv *= decay;
+                }
+                if number > prev {
+                    self.loss_sent += (number - prev) as f64;
+                    self.loss_recv += packets.saturating_sub(self.last_ack_packets) as f64;
+                }
+                if self.loss_sent >= 8.0 {
+                    let loss = 1.0 - self.loss_recv / self.loss_sent;
+                    self.loss = Some(loss.clamp(0.0, 1.0));
+                }
+            }
+            self.loss_at = Some(now);
+            self.last_ack_number = Some(number);
+            self.last_ack_packets = packets;
+            self.last_ack_bytes = bytes;
+        }
+        self.last_heard = Some(now);
+    }
+}
 
 pub struct Tunnel {
-    sock: UdpSocket,
+    socks: Vec<UdpSocket>,
     pub session: Session,
     shaper: Option<DataShaper>,
     seq: u32,
     pub sent: u64,
     pub recv: u64,
     last_out: Instant,
+    last_ack: Instant,
+    epoch: Instant,
+    rr: usize,
+    paths: Vec<PathState>,
 }
 
 impl Tunnel {
@@ -33,6 +167,22 @@ impl Tunnel {
         sni: &str,
         timeout: Duration,
     ) -> Result<Tunnel, String> {
+        Self::connect_look_paths(sock, psk, sni, timeout, 1)
+    }
+
+    /// Like `connect_look`, with `paths` UDP flows to the same server: path 0
+    /// is the handshake socket, paths 1.. open with a path-join handshake on a
+    /// socket of their own (the server learns a path from the first packet it
+    /// authenticates on it either way; the handshake is what makes the look
+    /// front accept a new flow at once).
+    pub fn connect_look_paths(
+        sock: UdpSocket,
+        psk: [u8; 32],
+        sni: &str,
+        timeout: Duration,
+        paths: usize,
+    ) -> Result<Tunnel, String> {
+        let n = paths.clamp(1, MAX_PATHS);
         let tmpl = chrome_quic().map_err(|e| format!("chrome template: {e}"))?;
         let (mut hs, flight) =
             ClientHandshake::start(&tmpl, psk, sni, chrome_quic_params(), Shape::default())
@@ -43,7 +193,7 @@ impl Tunnel {
         let start = Instant::now();
         let mut wait = Duration::from_millis(300);
         let mut buf = [0u8; 4096];
-        loop {
+        let session = loop {
             if start.elapsed() >= timeout {
                 return Err("look handshake: no answer".into());
             }
@@ -58,16 +208,7 @@ impl Tunnel {
                                 let _ = sock.send(&d);
                             }
                         }
-                        sock.set_read_timeout(None).ok();
-                        return Ok(Tunnel {
-                            sock,
-                            session: sess,
-                            shaper: Some(DataShaper::new(&psk, true)),
-                            seq: 0,
-                            sent: 0,
-                            recv: 0,
-                            last_out: Instant::now(),
-                        });
+                        break sess;
                     }
                     Ok(None) => {}
                     Err(e) => return Err(format!("look handshake: {e}")),
@@ -81,22 +222,148 @@ impl Tunnel {
                     wait = (wait * 2).min(Duration::from_secs(2));
                 }
             }
+        };
+        let handshake_rtt = start.elapsed();
+        sock.set_read_timeout(None).ok();
+        sock.set_nonblocking(true).ok();
+
+        let mut socks = vec![sock];
+        let mut states = vec![PathState::new()];
+        if n > 1 {
+            let peer = socks[0].peer_addr().map_err(|e| format!("peer addr: {e}"))?;
+            let now = Instant::now();
+            let extra_wait = (handshake_rtt * 2 + Duration::from_millis(400))
+                .clamp(Duration::from_millis(600), Duration::from_secs(2));
+            for i in 1..n {
+                let bind = if peer.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+                let s = match UdpSocket::bind(bind) {
+                    Ok(s) => s,
+                    Err(_) => continue,
+                };
+                if s.connect(peer).is_err() {
+                    continue;
+                }
+                let _ = extra_path_handshake(&s, psk, sni, session.id(), i as u8, extra_wait);
+                s.set_read_timeout(None).ok();
+                s.set_nonblocking(true).ok();
+                socks.push(s);
+                states.push(PathState::new());
+                let _ = now;
+            }
         }
+        let now = Instant::now();
+        Ok(Tunnel {
+            socks,
+            session,
+            shaper: Some(DataShaper::new(&psk, true)),
+            seq: 0,
+            sent: 0,
+            recv: 0,
+            last_out: now,
+            last_ack: now,
+            epoch: now,
+            rr: 0,
+            paths: states,
+        })
     }
 
-    /// Seal one IP packet into a DATA frame and send it.
-    pub fn send_ip(&mut self, ip: &[u8]) -> io::Result<()> {
-        let seq = self.seq;
-        self.seq = self.seq.wrapping_add(1);
-        let f = frame::build_data(ip, seq, 0).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{e:?}")))?;
+    pub fn path_count(&self) -> usize {
+        self.paths.len()
+    }
+
+    /// What each path of this session looks like now (for the tracks card).
+    pub fn path_stats(&self) -> Vec<PathStat> {
+        let mut out = Vec::with_capacity(self.paths.len());
+        for (i, st) in self.paths.iter().enumerate() {
+            let dead = st.sent > 0
+                && st
+                    .last_heard
+                    .map(|t| t.elapsed() > Duration::from_secs(15))
+                    .unwrap_or_else(|| {
+                        st.last_send
+                            .map(|t| t.elapsed() > Duration::from_secs(15))
+                            .unwrap_or(false)
+                    });
+            out.push(PathStat {
+                id: i as u8,
+                active: st.sent > 0 && !dead,
+                dead,
+                rtt_ms: st.min_rtt_us / 1000,
+                loss: st.loss,
+                sent: st.sent,
+                received: st.recv,
+            });
+        }
+        out
+    }
+
+    /// The `paths` array the app's stats JSON carries (same field names as
+    /// the Go core's pathsJSON).
+    pub fn paths_json(&self) -> String {
+        let mut s = String::from("[");
+        for (i, p) in self.path_stats().iter().enumerate() {
+            if i > 0 {
+                s.push(',');
+            }
+            s.push_str(&format!(
+                "{{\"id\":{},\"active\":{},\"dead\":{},\"rtt_ms\":{},\"sent\":{},\"received\":{}",
+                p.id, p.active, p.dead, p.rtt_ms, p.sent, p.received
+            ));
+            if let Some(loss) = p.loss {
+                s.push_str(&format!(",\"loss\":{:.4}", loss));
+            }
+            s.push('}');
+        }
+        s.push(']');
+        s
+    }
+
+    fn next_path(&mut self) -> usize {
+        let p = self.rr % self.socks.len();
+        self.rr = self.rr.wrapping_add(1);
+        p
+    }
+
+    /// Seal one frame on `path`, shape it, write it to that path's socket and
+    /// remember the send by its counter for round-trip reports.
+    fn write_frame_on(&mut self, path: usize, frame: Vec<u8>) -> io::Result<()> {
         let mut wire = self
             .session
-            .seal(&f)
+            .seal_path(path as u8, &frame)
             .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("{e:?}")))?;
+        // capture the counter before the shaper rewrites the datagram
+        let ctr = if wire.len() >= 12 {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&wire[4..12]);
+            u64::from_be_bytes(b)
+        } else {
+            0
+        };
         if let Some(s) = &self.shaper {
             wire = s.wrap(&wire);
         }
-        self.sock.send(&wire)?;
+        let now = Instant::now();
+        let sock = &self.socks[path];
+        match sock.send(&wire) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                // A full UDP send buffer: let the caller carry on; the next
+                // frame keeps the path warm.
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+        self.paths[path].note_send(ctr, now);
+        Ok(())
+    }
+
+    /// Seal one IP packet into a DATA frame and send it on the next path.
+    pub fn send_ip(&mut self, ip: &[u8]) -> io::Result<()> {
+        let path = self.next_path();
+        let seq = self.seq;
+        self.seq = self.seq.wrapping_add(1);
+        let f = frame::build_data(ip, seq, 0).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{e:?}")))?;
+        self.write_frame_on(path, f)?;
         self.sent += 1;
         self.last_out = Instant::now();
         Ok(())
@@ -104,42 +371,72 @@ impl Tunnel {
 
     /// The UDP socket's descriptor, for a host that polls it beside a TUN fd.
     pub fn raw_fd(&self) -> RawFd {
-        self.sock.as_raw_fd()
+        self.socks[0].as_raw_fd()
+    }
+
+    /// Every path's socket descriptor, in path order.
+    pub fn raw_fds(&self) -> Vec<RawFd> {
+        self.socks.iter().map(|s| s.as_raw_fd()).collect()
     }
 
     /// Seal one STREAM-channel packet (`build_stream`, type 0x0f) and send it.
     pub fn send_stream(&mut self, token: u32, pkt: &[u8]) -> io::Result<()> {
+        let path = self.next_path();
         let f = frame::build_stream(token, pkt, 0)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{e:?}")))?;
-        let mut wire = self
-            .session
-            .seal(&f)
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("{e:?}")))?;
-        if let Some(s) = &self.shaper {
-            wire = s.wrap(&wire);
-        }
-        self.sock.send(&wire)?;
+        self.write_frame_on(path, f)?;
         self.last_out = Instant::now();
         Ok(())
     }
 
+    fn send_keepalive_on(&mut self, path: usize) {
+        let _ = self.write_frame_on(path, frame::build_keepalive(0));
+        self.last_out = Instant::now();
+    }
+
     /// Send a bare KEEPALIVE under the session (sealed and shaped like DATA).
     pub fn keepalive(&mut self) {
-        if let Ok(k) = self.session.seal(&frame::build_keepalive(0)) {
-            let mut wire = k;
-            if let Some(s) = &self.shaper {
-                wire = s.wrap(&wire);
+        self.send_keepalive_on(0);
+    }
+
+    /// Report what we received on each path (client ACKs): the server measures
+    /// its sending on a path by these, and so picks which paths to carry its
+    /// traffic on.
+    fn send_acks(&mut self) {
+        let now = Instant::now();
+        for i in 0..self.paths.len() {
+            if !self.paths[i].recv_owed {
+                continue;
             }
-            let _ = self.sock.send(&wire);
-            self.last_out = Instant::now();
+            let p = &mut self.paths[i];
+            p.recv_owed = false;
+            let ctr = p.high_ctr;
+            let packets = p.recv;
+            let bytes = p.recv_bytes;
+            let (recv_at, held) = match p.high_at {
+                Some(at) => (
+                    at.saturating_duration_since(self.epoch).as_micros() as u64,
+                    now.saturating_duration_since(at).as_micros().min(u32::MAX as u128) as u32,
+                ),
+                None => (0, 0),
+            };
+            let f = frame::build_ack(i as u8, ctr, packets, bytes, recv_at, held, 0);
+            let _ = self.write_frame_on(i, f);
         }
     }
 
     /// Call once a round: keeps the NAT binding of an idle tunnel alive by
-    /// sending a KEEPALIVE when nothing has gone out for a second.
+    /// sending a KEEPALIVE on each path when nothing has gone out for a
+    /// second, and sends path reports every half second.
     pub fn idle_tick(&mut self, _wait: Duration) {
         if self.last_out.elapsed() >= Duration::from_secs(1) {
-            self.keepalive();
+            for i in 0..self.socks.len() {
+                self.send_keepalive_on(i);
+            }
+        }
+        if self.last_ack.elapsed() >= Duration::from_millis(500) {
+            self.last_ack = Instant::now();
+            self.send_acks();
         }
     }
 
@@ -154,21 +451,32 @@ impl Tunnel {
     pub fn poll_mixed(&mut self, wait: Duration) -> (Vec<Vec<u8>>, Vec<(u32, Vec<u8>)>) {
         let mut ips = Vec::new();
         let mut streams = Vec::new();
+        let ms = wait.as_millis().min(60_000) as i32;
+        let mut fds: Vec<libc::pollfd> = self
+            .socks
+            .iter()
+            .map(|s| libc::pollfd {
+                fd: s.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+        if rc <= 0 {
+            return (ips, streams);
+        }
         let mut buf = [0u8; 4096];
-        self.sock.set_read_timeout(Some(wait)).ok();
-        match self.sock.recv(&mut buf) {
-            Ok(n) => {
-                self.handle_wire(&buf[..n], &mut ips, &mut streams);
-                // Drain whatever else is ready right now.
-                while self.sock.set_nonblocking(true).is_ok() {
-                    match self.sock.recv(&mut buf) {
-                        Ok(m) => self.handle_wire(&buf[..m], &mut ips, &mut streams),
-                        Err(_) => break,
-                    }
-                }
-                self.sock.set_nonblocking(false).ok();
+        for (i, pfd) in fds.iter().enumerate() {
+            if pfd.revents & libc::POLLIN == 0 {
+                continue;
             }
-            Err(_) => {}
+            loop {
+                match self.socks[i].recv(&mut buf) {
+                    Ok(n) => self.handle_wire(&buf[..n], &mut ips, &mut streams),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(_) => break,
+                }
+            }
         }
         (ips, streams)
     }
@@ -181,16 +489,36 @@ impl Tunnel {
             },
             None => wire.to_vec(),
         };
-        let Ok((pt, _)) = self.session.open(&pkt) else {
+        if pkt.len() < 12 {
+            return;
+        }
+        let mut cb = [0u8; 8];
+        cb.copy_from_slice(&pkt[4..12]);
+        let raw_ctr = u64::from_be_bytes(cb);
+        let Ok((pt, pk)) = self.session.open(&pkt) else {
             return;
         };
+        let path = pk.path as usize;
+        if path < self.paths.len() {
+            let now = Instant::now();
+            let st = &mut self.paths[path];
+            st.recv += 1;
+            st.recv_bytes += pkt.len() as u64;
+            st.high_ctr = raw_ctr;
+            st.high_at = Some(now);
+            st.recv_owed = true;
+            st.last_heard = Some(now);
+        } else {
+            return;
+        }
         if let Ok(f) = Frame::parse(&pt) {
-            self.handle_frame(f, ips, streams, 0);
+            self.handle_frame(path, f, ips, streams, 0);
         }
     }
 
     fn handle_frame(
         &mut self,
+        rx_path: usize,
         f: Frame,
         out: &mut Vec<Vec<u8>>,
         streams: &mut Vec<(u32, Vec<u8>)>,
@@ -203,23 +531,97 @@ impl Tunnel {
             }
             Frame::FecData { inner, .. } if depth < 2 => {
                 if let Ok(f) = Frame::parse(&inner) {
-                    self.handle_frame(f, out, streams, depth + 1);
+                    self.handle_frame(rx_path, f, out, streams, depth + 1);
                 }
             }
             Frame::Stream { token, data } => {
                 streams.push((token, data));
             }
-            Frame::Keepalive { .. } => {
-                // answer with a bare keepalive so the far end keeps the session alive
-                if let Ok(k) = self.session.seal(&frame::build_keepalive(0)) {
-                    let mut wire = k;
-                    if let Some(s) = &self.shaper {
-                        wire = s.wrap(&wire);
-                    }
-                    let _ = self.sock.send(&wire);
+            Frame::Ack {
+                path,
+                counter,
+                packets,
+                bytes,
+                held,
+                ..
+            } => {
+                let p = path as usize;
+                if p < self.paths.len() {
+                    let now = Instant::now();
+                    self.paths[p].on_ack(counter, packets, bytes, held, now);
                 }
             }
+            Frame::Keepalive { .. } => {
+                // answer with a bare keepalive on the path it came in on, so
+                // the far end keeps the session and that path alive
+                self.send_keepalive_on(rx_path);
+            }
             _ => {}
+        }
+    }
+}
+
+/// A further path's look handshake: same ClientHello, with this session's id
+/// and `path` in the hybrid fields.  Returns true once the server answered.
+fn extra_path_handshake(
+    sock: &UdpSocket,
+    psk: [u8; 32],
+    sni: &str,
+    sid: u32,
+    path: u8,
+    wait: Duration,
+) -> bool {
+    let tmpl = match chrome_quic() {
+        Ok(t) => t,
+        Err(_) => return false,
+    };
+    let (mut hs, flight) = match ClientHandshake::start_path(
+        &tmpl,
+        psk,
+        sni,
+        chrome_quic_params(),
+        Shape::default(),
+        sid,
+        path,
+    ) {
+        Ok(v) => v,
+        Err(_) => return false,
+    };
+    for d in &flight {
+        if sock.send(d).is_err() {
+            return false;
+        }
+    }
+    let start = Instant::now();
+    let mut backoff = Duration::from_millis(150);
+    let mut buf = [0u8; 4096];
+    loop {
+        if start.elapsed() >= wait {
+            return false;
+        }
+        let to = backoff.min(wait.saturating_sub(start.elapsed()));
+        sock.set_read_timeout(Some(to.max(Duration::from_millis(1)))).ok();
+        match sock.recv(&mut buf) {
+            Ok(n) => match hs.receive(&buf[..n]) {
+                Ok(Some(_sess)) => {
+                    if let Ok(sec) = hs.second_flight() {
+                        for d in sec {
+                            let _ = sock.send(&d);
+                        }
+                    }
+                    return true;
+                }
+                Ok(None) => {}
+                Err(_) => return false,
+            },
+            Err(_) => {
+                if let Ok(f) = hs.resend() {
+                    for d in f {
+                        let _ = sock.send(&d);
+                    }
+                }
+                backoff = (backoff * 2).min(Duration::from_millis(800));
+            }
         }
     }
 }
