@@ -71,6 +71,12 @@
         流量账本（今日/7天/30天、域名排行、应用排行、时段分布、按天）、IP 归属查询、应用内更新下载
         —— 逐项状态与原因见 [`docs/PARITY.md`](docs/PARITY.md)
 
+## 本机构建环境与验证要点
+
+- 仓库路径：`/opt/data/build/yamabiko-rs`（cargo；`RUSTUP_HOME=/opt/data/.rustup`、`CARGO_HOME=/opt/data/.cargo`；rustc 1.100.1，装 3 个 Android target）。
+- 已验证：M1 通（look / 流层 / BBR / FEC；多路径未做）；M2 Android 壳通（`yamabiko-android` JNI + `VpnService`），MuMu 上 Chrome 经 streams 加载 example.com（smoltcp netstack）。
+- 实测条件：节点须用公网 IP:15300；VPN 应用须 `addDisallowedApplication`；AGP 9 用内置 Kotlin。
+
 ## 构建 / 测试
 
 ```sh
