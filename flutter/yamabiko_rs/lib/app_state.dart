@@ -627,6 +627,25 @@ class AppState extends ChangeNotifier {
     await sp.setString('active_node', activeNodeId);
   }
 
+  Future<void> _syncVpn() async {
+    try {
+      final active = await _ch.invokeMethod<bool>('vpnActive') ?? false;
+      if (!_foreground || busy || active == running) return;
+      running = active;
+      since = active ? DateTime.now() : null;
+      stats = null;
+      _resetSpeed();
+      if (active) {
+        _startTick();
+      } else {
+        _stopTick();
+      }
+      notifyListeners();
+    } on PlatformException {
+      // Keep the last known state until the next resume.
+    }
+  }
+
   void setForeground(bool f) {
     if (_foreground == f) return;
     _foreground = f;
@@ -634,6 +653,7 @@ class AppState extends ChangeNotifier {
       _ch.invokeMethod('setForeground', f);
     } catch (_) {}
     if (f) {
+      _syncVpn();
       if (running) {
         _startTick();
         _poll();
