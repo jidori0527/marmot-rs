@@ -321,6 +321,18 @@ mod tests {
     }
 
     #[test]
+    fn custom_rule_set_converter_wire_is_accepted() {
+        // Lines emitted by rule_set_convert.dart for RuleFormat.wire.
+        let wire = "suffix|example.com|direct\nexact|www.example.org|direct\nkeyword|ads.tracker|block\ncidr|203.0.113.0/24|proxy\n";
+        let r = RuleSet::parse(wire);
+        assert_eq!(r.len(), 4);
+        assert_eq!(r.domain("www.example.org"), Some(Action::Direct));
+        assert_eq!(r.domain("x.example.com"), Some(Action::Direct));
+        assert_eq!(r.domain("ads.tracker.something"), Some(Action::Block));
+        assert_eq!(r.ipv4("203.0.113.9".parse().unwrap()), Some(Action::Tunnel));
+    }
+
+    #[test]
     fn sniffs_http_host() {
         let req = b"GET / HTTP/1.1\r\nHost: www.Example.org:8080\r\n\r\n";
         match sniff(req, 80) {
