@@ -144,12 +144,9 @@ open class MainActivity : FlutterActivity() {
                     "tryName" -> {
                         val tr = call.argument<String>("rules") ?: ""
                         val th = call.argument<String>("host") ?: ""
-                        Thread {
-                            val out = RustTunnel.nativeTryName(tr, th)
-                            runOnUiThread { result.success(out) }
-                        }.start()
+                        background(result) { RustTunnel.nativeTryName(tr, th) }
                     }
-                    "stats" -> result.success(RustTunnel.nativeStats())
+                    "stats" -> background(result) { RustTunnel.nativeStats() }
                     "downloadApk" -> {
                         val url = call.argument<String>("url") ?: ""
                         if (url.isEmpty()) {
@@ -178,9 +175,9 @@ open class MainActivity : FlutterActivity() {
                         RustTunnel.nativeSetForeground(call.arguments as? Boolean ?: true)
                         result.success(null)
                     }
-                    "flows" -> result.success(RustTunnel.nativeFlows())
-                    "decisions" -> result.success(RustTunnel.nativeDecisions())
-                    "hosts" -> result.success(RustTunnel.nativeHosts())
+                    "flows" -> background(result) { RustTunnel.nativeFlows() }
+                    "decisions" -> background(result) { RustTunnel.nativeDecisions() }
+                    "hosts" -> background(result) { RustTunnel.nativeHosts() }
                     "appTraffic" -> {
                         try {
                             result.success(appTrafficJson())
@@ -188,7 +185,7 @@ open class MainActivity : FlutterActivity() {
                             result.success("[]")
                         }
                     }
-                    "logs" -> result.success(RustTunnel.nativeLogs() ?: "")
+                    "logs" -> background(result) { RustTunnel.nativeLogs() ?: "" }
                     "takeCrashLog" -> {
                         try {
                             val f = File(filesDir, "crash_pending.txt")
@@ -203,11 +200,12 @@ open class MainActivity : FlutterActivity() {
                             result.success("")
                         }
                     }
-                    "chnrouteInfo" -> result.success(RustTunnel.nativeChnrouteInfo() ?: "")
-                    "countries" -> result.success(RustTunnel.nativeCountries() ?: "[]")
-                    "domesticInfo" -> result.success(
-                        RustTunnel.nativeDomesticInfo(call.argument<String>("cc") ?: "cn") ?: ""
-                    )
+                    "chnrouteInfo" -> background(result) { RustTunnel.nativeChnrouteInfo() ?: "" }
+                    "countries" -> background(result) { RustTunnel.nativeCountries() ?: "[]" }
+                    "domesticInfo" -> {
+                        val cc = call.argument<String>("cc") ?: "cn"
+                        background(result) { RustTunnel.nativeDomesticInfo(cc) ?: "" }
+                    }
                     "fetch" -> {
                         val addr = call.argument<String>("addr") ?: ""
                         val request = call.argument<String>("request") ?: ""
@@ -264,6 +262,23 @@ open class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    /**
+     * Run a JNI/native lock-taking call off the Android main thread. MethodChannel
+     * handlers otherwise sit on the UI thread: nativeStats/nativeLogs can wait
+     * on the tunnel lock while the core is connecting or parsing rules, which
+     * made the UI look frozen after a tiny tap. Result is posted back to UI.
+     */
+    private fun <T> background(result: MethodChannel.Result, work: () -> T) {
+        Thread {
+            try {
+                val value = work()
+                runOnUiThread { result.success(value) }
+            } catch (e: Throwable) {
+                runOnUiThread { result.error("native", e.message ?: "native call failed", null) }
+            }
+        }.start()
     }
 
     /** Per-app bytes from the core's live flows, attributed by Android owner UID. */

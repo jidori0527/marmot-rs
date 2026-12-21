@@ -707,7 +707,9 @@ class AppState extends ChangeNotifier {
             final v = e.value;
             if (v is List) {
               final l = [for (final x in v.take(4)) (x as num?)?.toInt() ?? 0];
-              while (l.length < 4) l.add(0);
+              while (l.length < 4) {
+                l.add(0);
+              }
               trafficDays['${e.key}'] = l;
             }
           }
@@ -724,7 +726,9 @@ class AppState extends ChangeNotifier {
             final v = e.value;
             if (v is List) {
               final l = [for (final x in v.take(48)) (x as num?)?.toInt() ?? 0];
-              while (l.length < 48) l.add(0);
+              while (l.length < 48) {
+                l.add(0);
+              }
               trafficHours['${e.key}'] = l;
             }
           }
@@ -746,7 +750,9 @@ class AppState extends ChangeNotifier {
             final v = e.value;
             if (v is List) {
               final l = [for (final x in v.take(2)) (x as num?)?.toInt() ?? 0];
-              while (l.length < 2) l.add(0);
+              while (l.length < 2) {
+                l.add(0);
+              }
               hostToday['${e.key}'] = l;
             }
           }

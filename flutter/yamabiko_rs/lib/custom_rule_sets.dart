@@ -47,13 +47,14 @@ class CustomRuleSet {
   });
 
   factory CustomRuleSet.fromJson(Object? raw) {
-    if (raw is! Map)
+    if (raw is! Map) {
       return const CustomRuleSet(
         url: '',
         name: '',
         behavior: 'domain',
         verdict: 'proxy',
       );
+    }
     final url = (raw['url'] as String?)?.trim() ?? '';
     if (url.isEmpty || !isValidUrl(url)) {
       return const CustomRuleSet(
@@ -148,7 +149,7 @@ class CustomRuleSetFile {
   });
 
   factory CustomRuleSetFile.fromJson(Object? raw) {
-    if (raw is! Map)
+    if (raw is! Map) {
       return const CustomRuleSetFile(
         url: '',
         path: '',
@@ -156,6 +157,7 @@ class CustomRuleSetFile {
         behavior: 'domain',
         count: 0,
       );
+    }
     return CustomRuleSetFile(
       url: (raw['url'] as String?) ?? '',
       path: (raw['path'] as String?) ?? '',
