@@ -1,8 +1,12 @@
-# yamabiko-rs — tsubasa 协议的 Rust 重写
+# Marmot Rust — tsubasa 协议的 Rust 重写
 
-自用 Android 客户端（[yamabiko-android](https://github.com/jidori0527/yamabiko-android)）的 Rust 重写工程：会话层、流层、隧道数据面、设备端 TCP 栈（smoltcp）与 Flutter UI 都在这个仓库里。分里程碑推进，每一项都可验证。
+<p align="center">
+  <img src="docs/icon.png" width="128" alt="Marmot Rust icon">
+</p>
 
-安装包见 [Releases](https://github.com/jidori0527/yamabiko-rs/releases)。
+自用 Android 客户端（[Marmot Android](https://github.com/jidori0527/marmot-android)）的 Rust 重写工程：会话层、流层、隧道数据面、设备端 TCP 栈（smoltcp）与 Flutter UI 都在这个仓库里。分里程碑推进，每一项都可验证。
+
+安装包见 [Releases](https://github.com/jidori0527/marmot-rs/releases)。
 
 ## 截图
 
@@ -39,6 +43,7 @@
   - [ ] 上游其余：域名规则 desk（DNS/SNI 嗅探）、DoH、探测（names.probe）、按地址拉取的规则包 / IP-CIDR 路由、-client-to-client
   - [x] v0.2.5 续做：多路径 N 轨道（paths=4 实测 4/4 活跃）；首包嗅探（TLS SNI / HTTP Host / DNS-over-TCP）+ 显式域名/IP-CIDR 规则（直连/隧道/拦截）；规则包 10 列表下载与解析（`files/rules_pack.txt`，352,694 条 / 94 ms）；域名查询；流量账本（今日/7天/30天 + 直连）；IP 归属查询；QUIC-look 协议级延迟探测
   - [x] v0.2.6：同步上游 300.07 流层修复 —— 报告按计数说「整条都在」时也确认各包所载（STREAM 字节 / 流结束），关闭的流不再被连接一直保留（`stripe_count`，回归测试 `stripe_held_by_count_acknowledges_what_it_carried`）
+  - [x] v0.3.7：今日按域名持久排行（`host_ledger`，重启/跨小时保留当天；流量页新增卡片）；README 图标；仓库更名 Marmot；`flutter analyze` 无 error
   - [x] v0.3.6：切换节点自动「停→连」并在仪表盘显示「正在切换到…」；后台空闲 poll 250ms→1000ms 降唤醒；折线图加 RepaintBoundary 降重绘；对齐 trial 2.9.22
   - [x] v0.3.5：应用内「下载更新」（GitHub Release APK → DownloadManager 通知安装，`downloadApk` 通道）；
   - [x] v0.3.4：新节点默认 4 路多路径；多路径轨道卡按配置路径数补齐（缺的显示「未建立」），不再只显示 1 条；
@@ -46,7 +51,7 @@
   - [x] v0.3.2：Flutter 退后台停轮询并通知核心（native 空闲 poll 250ms→1s、统计 5s→30s、JSON 500ms→2s）；
   - [x] v0.3.1：新增本次按域名流量（`hosts_json`，前缀嗅探域名或地址）；
   - [x] v0.3.0：速度 —— smoltcp `SOCK_BUF` 64 KB→512 KB（单流窗口 8 倍）、TUN 非阻塞批量读（最多 64 包/轮）、每轮少一次 pollfd 分配、GF(256) 乘法表（修 FEC 约 1.5×）、空闲 poll 250ms；省电 —— 后台停 500ms 统计轮询、空闲 keepalive 1s→15s；分流页补「最近判定」「实时连接」（核心 `flow_json` / `decisions_json`，JNI `nativeFlows` / `nativeDecisions`）
-  - [ ] 仍未做：通道（lanes）、DoH/names.probe、按地址自动拉规则包、-client-to-client、逐跳丢包、按域名/应用持久排行
+  - [ ] 仍未做：通道（lanes）、DoH/names.probe、按地址自动拉规则包、-client-to-client、逐跳丢包、应用排行
   - [ ] 多路径核心（paths / PORTS / 端口跳跃切换 / pathSet）
 - **M2 Android**（`crates/yamabiko-android` + `android/`）
   - [x] 数据面：`tunnel.rs`（look 握手 + IP-in-DATA + keepalive）、CLI `--tunnel`

@@ -474,6 +474,12 @@ class AppState extends ChangeNotifier {
   // 流量账本: day key (yyyy-mm-dd) -> [up, down, directUp, directDown] bytes.
   Map<String, List<int>> trafficDays = {};
   DateTime? _ledgerSavedAt;
+  // 今日按域名账本: host -> [tx, rx] bytes; persisted separately from the
+  // session-only hostBytes list, so the traffic page keeps a daily ranking.
+  Map<String, List<int>> hostToday = {};
+  String _hostLedgerDay = '';
+  DateTime? _hostSavedAt;
+  Map<String, List<int>> _lastHostBytes = {};
 
   // Connection.
   bool running = false;
@@ -543,6 +549,28 @@ class AppState extends ChangeNotifier {
               final l = [for (final x in v.take(4)) (x as num?)?.toInt() ?? 0];
               while (l.length < 4) l.add(0);
               trafficDays['${e.key}'] = l;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    hostToday = {};
+    _hostLedgerDay = '';
+    try {
+      final rawHost = sp.getString('host_ledger');
+      if (rawHost != null && rawHost.isNotEmpty) {
+        final m = jsonDecode(rawHost);
+        if (m is Map &&
+            m['day'] == dayKey(DateTime.now()) &&
+            m['hosts'] is Map) {
+          _hostLedgerDay = '${m['day']}';
+          final hosts = m['hosts'] as Map;
+          for (final e in hosts.entries) {
+            final v = e.value;
+            if (v is List) {
+              final l = [for (final x in v.take(2)) (x as num?)?.toInt() ?? 0];
+              while (l.length < 2) l.add(0);
+              hostToday['${e.key}'] = l;
             }
           }
         }
@@ -1370,6 +1398,66 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// Fold the core's session-cumulative host bytes into today's persistent
+  /// ledger. The core returns only the heaviest 20 hosts, which is enough for
+  /// a ranking card and keeps the ledger bounded.
+  void _foldHosts() {
+    final day = dayKey(DateTime.now());
+    if (_hostLedgerDay != day) {
+      hostToday = {};
+      _hostLedgerDay = day;
+      _lastHostBytes = {};
+    }
+    var changed = false;
+    for (final row in hostBytes) {
+      final host = '${row['host'] ?? ''}';
+      if (host.isEmpty) continue;
+      final tx = (row['tx'] as num?)?.toInt() ?? 0;
+      final rx = (row['rx'] as num?)?.toInt() ?? 0;
+      final prev = _lastHostBytes[host] ?? const [0, 0];
+      final dtx = tx > prev[0] ? tx - prev[0] : 0;
+      final drx = rx > prev[1] ? rx - prev[1] : 0;
+      _lastHostBytes[host] = [tx, rx];
+      if (dtx == 0 && drx == 0) continue;
+      final v = hostToday[host] ?? [0, 0];
+      v[0] += dtx;
+      v[1] += drx;
+      hostToday[host] = v;
+      changed = true;
+    }
+    if (!changed) return;
+    if (hostToday.length > 300) {
+      final top = topHosts(300);
+      hostToday = {for (final e in top) e.key: e.value};
+    }
+    final now = DateTime.now();
+    if (_hostSavedAt == null || now.difference(_hostSavedAt!).inSeconds >= 15) {
+      _hostSavedAt = now;
+      _saveHostLedger();
+    }
+  }
+
+  Future<void> _saveHostLedger() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(
+        'host_ledger',
+        jsonEncode({'day': _hostLedgerDay, 'hosts': hostToday}),
+      );
+    } catch (_) {}
+  }
+
+  /// Today's per-domain bytes, heaviest first.
+  List<MapEntry<String, List<int>>> topHosts(int n) {
+    final rows = hostToday.entries.toList()
+      ..sort((a, b) {
+        final sa = a.value[0] + a.value[1];
+        final sb = b.value[0] + b.value[1];
+        return sb.compareTo(sa);
+      });
+    return rows.take(n).toList();
+  }
+
   Future<void> _poll() async {
     try {
       final raw = await _ch.invokeMethod<String>('stats') ?? '';
@@ -1386,6 +1474,7 @@ class AppState extends ChangeNotifier {
           liveFlows = _decodeRows(fj);
           recentDecisions = _decodeRows(dj);
           hostBytes = _decodeRows(hj);
+          _foldHosts();
         } catch (_) {}
       }
       final active = await _ch.invokeMethod<bool>('vpnActive') ?? false;
@@ -1397,6 +1486,7 @@ class AppState extends ChangeNotifier {
         stats = null;
         liveFlows = const [];
         hostBytes = const [];
+        _lastHostBytes = {};
         _resetSpeed();
       }
     } catch (_) {}

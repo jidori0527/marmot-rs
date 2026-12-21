@@ -266,7 +266,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(24, 0, 24, 0),
                       child: Text(
-                        'Yamabiko Rust $kAppVersion · 核心 crates/tsubasa-core',
+                        'Marmot Rust $kAppVersion · 核心 crates/tsubasa-core',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 11,

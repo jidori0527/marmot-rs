@@ -42,7 +42,10 @@ class _RunPageState extends State<RunPage> {
                 Center(
                   child: Container(
                     margin: const EdgeInsets.only(top: 4),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 6,
+                    ),
                     decoration: BoxDecoration(
                       color: Theme.of(context).brightness == Brightness.dark
                           ? YamabikoColors.cardDark
@@ -668,7 +671,9 @@ class _SpeedMini extends StatelessWidget {
           SizedBox(
             height: 26,
             width: double.infinity,
-            child: RepaintBoundary(child: CustomPaint(painter: _SparkPainter(points, color))),
+            child: RepaintBoundary(
+              child: CustomPaint(painter: _SparkPainter(points, color)),
+            ),
           ),
         ],
       ),
