@@ -1,4 +1,4 @@
-# 功能对照：trial 2.9.15 → yamabiko-rs 0.2.6
+# 功能对照：trial 2.9.16 → yamabiko-rs 0.2.6
 
 对照基准是 trial（`mobile/trial`，Flutter + Go 内核）的页面与设置项。状态：
 
