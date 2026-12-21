@@ -1,4 +1,5 @@
 import SwiftUI
+import NetworkExtension
 
 struct ContentView: View {
   @EnvironmentObject private var model: TunnelModel
@@ -47,14 +48,16 @@ private func statusLabel(_ s: NEVPNStatus) -> String {
 
 struct DashboardView: View {
   @EnvironmentObject private var model: TunnelModel
-  @State private var on = false
+  private var isOn: Bool { model.connected || model.status == .connecting || model.status == .reasserting }
+  private func setOn(_ v: Bool) {
+    if v { Task { await model.connect() } } else { model.disconnect() }
+  }
 
   var body: some View {
     NavigationStack {
       Form {
         Section("连接") {
-          Toggle(isOn: Binding(get: { model.connected || model.status == .connecting || model.status == .reasserting },
-                              set: { v in if v { Task { await model.connect() } } else { model.disconnect() } })) {
+          Toggle(isOn: Binding(get: { isOn }, set: { setOn($0) })) {
             VStack(alignment: .leading) {
               Text("Marmot 隧道")
               Text(statusLabel(model.status) + " · " + (model.activeNode?.name ?? "无节点"))
