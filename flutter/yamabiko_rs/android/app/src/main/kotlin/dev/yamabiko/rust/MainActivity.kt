@@ -1,8 +1,11 @@
 package dev.yamabiko.rust
 
 import android.app.Activity
+import android.app.DownloadManager
 import android.content.Intent
+import android.net.Uri
 import android.net.VpnService
+import android.os.Environment
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -88,6 +91,30 @@ class MainActivity : FlutterActivity() {
                         }.start()
                     }
                     "stats" -> result.success(RustTunnel.nativeStats())
+                    "downloadApk" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        if (url.isEmpty()) {
+                            result.success(false)
+                        } else {
+                            try {
+                                val req = DownloadManager.Request(Uri.parse(url))
+                                    .setTitle("Yamabiko Rust update")
+                                    .setMimeType("application/vnd.android.package-archive")
+                                    .setNotificationVisibility(
+                                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                                    )
+                                    .setDestinationInExternalFilesDir(
+                                        this,
+                                        Environment.DIRECTORY_DOWNLOADS,
+                                        "yamabiko-rs-update.apk"
+                                    )
+                                (getSystemService(DOWNLOAD_SERVICE) as DownloadManager).enqueue(req)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("download", e.message, null)
+                            }
+                        }
+                    }
                     "setForeground" -> {
                         RustTunnel.nativeSetForeground(call.arguments as? Boolean ?: true)
                         result.success(null)

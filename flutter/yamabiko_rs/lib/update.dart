@@ -19,10 +19,12 @@ class ReleaseInfo {
   final String version;
   final String notes;
   final String url;
+  final String apkUrl;
   const ReleaseInfo({
     required this.version,
     required this.notes,
     required this.url,
+    this.apkUrl = '',
   });
 }
 
@@ -57,10 +59,23 @@ Future<ReleaseInfo?> fetchLatestRelease() async {
     if (m is! Map) return null;
     final tag = (m['tag_name'] as String?) ?? '';
     if (tag.isEmpty) return null;
+    var apkUrl = '';
+    final assets = m['assets'];
+    if (assets is List) {
+      for (final a in assets) {
+        if (a is Map &&
+            a['name'] is String &&
+            (a['name'] as String).endsWith('.apk')) {
+          apkUrl = (a['browser_download_url'] as String?) ?? '';
+          if (apkUrl.isNotEmpty) break;
+        }
+      }
+    }
     return ReleaseInfo(
       version: tag.startsWith('v') ? tag.substring(1) : tag,
       notes: (m['body'] as String?) ?? '',
       url: (m['html_url'] as String?) ?? '',
+      apkUrl: apkUrl,
     );
   } catch (_) {
     return null;
@@ -73,6 +88,15 @@ Future<ReleaseInfo?> fetchLatestRelease() async {
 Future<bool> openExternal(String url) async {
   try {
     return await _ch.invokeMethod<bool>('openUrl', {'url': url}) ?? false;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Hands an APK URL to Android's DownloadManager; its notification installs it.
+Future<bool> downloadUpdate(String url) async {
+  try {
+    return await _ch.invokeMethod<bool>('downloadApk', {'url': url}) ?? false;
   } catch (_) {
     return false;
   }

@@ -66,6 +66,22 @@ class _SettingsPageState extends State<SettingsPage> {
             onPressed: () => Navigator.pop(ctx),
             child: const Text('稍后'),
           ),
+          if (info.apkUrl.isNotEmpty)
+            FilledButton(
+              onPressed: () async {
+                Navigator.pop(ctx);
+                final ok = await downloadUpdate(info.apkUrl);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text(ok ? '已加入下载，完成后点通知安装' : '下载失败')),
+                  );
+                }
+              },
+              style: FilledButton.styleFrom(
+                backgroundColor: YamabikoColors.green,
+              ),
+              child: const Text('下载更新'),
+            ),
           FilledButton(
             onPressed: () async {
               Navigator.pop(ctx);
