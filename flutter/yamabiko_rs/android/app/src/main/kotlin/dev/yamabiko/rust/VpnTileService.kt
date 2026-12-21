@@ -33,7 +33,26 @@ class VpnTileService : TileService() {
     @Suppress("DEPRECATION")
     private fun toggle() {
         if (YamabikoRustVpnService.isUp) {
-            stopService(Intent(this, YamabikoRustVpnService::class.java))
+            // A foreground service keeps running when stopService() is called
+            // from a tile listener, so ask the service to tear the tunnel down
+            // through its own stop action instead.
+            startService(
+                Intent(this, YamabikoRustVpnService::class.java)
+                    .setAction(YamabikoRustVpnService.ACTION_STOP)
+            )
+            // The start branch folds the shade via startActivityAndCollapse;
+            // the stop branch has no launch, so collapse explicitly with an
+            // activity that immediately returns (same trick the start branch's
+            // translucent TileActionActivity uses).
+            val stopIntent = Intent(this, TileStopActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("background_mode", "transparent")
+            if (Build.VERSION.SDK_INT >= 34) {
+                startActivityAndCollapse(PendingIntent.getActivity(this, 0, stopIntent,
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+            } else {
+                startActivityAndCollapse(stopIntent)
+            }
             return
         }
         val intent = Intent(this, TileActionActivity::class.java)
@@ -59,4 +78,12 @@ class VpnTileService : TileService() {
 // Private entry point: the exported launcher must never accept a start command.
 class TileActionActivity : MainActivity() {
     override fun getDartEntrypointFunctionName() = "startFromTile"
+}
+
+/** Translucent no-op launched only to collapse the shade when stopping VPN. */
+class TileStopActivity : android.app.Activity() {
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        finish()
+    }
 }
