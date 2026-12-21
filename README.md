@@ -40,7 +40,7 @@
         经 1/9 丢包 UDP 代理仍 MATCH（repairs 53 sent / rebuilt 15）
   - [x] 节点高级网络选项 v0.2.3（SNI / 端口跳跃 / 内网地址真生效；look / obfs / transport / paths / fec 随节点保存）+ 多路径轨道卡（单路径实时数据）
   - [x] 同步上游 300.04/300.05 v0.2.4：`countries.rs` 国家登记表（239 国 / 180,509 条）+ `route.domestic`（分流页「家乡国家」239 国选择 + 搜索）；IPv6 经隧道（`route.ipv6=tunnel`，smoltcp `proto-ipv6`，内网地址逗号叠 `fd09::2/64`，v6 TCP 走流层、其余裸 DATA）
-  - [ ] 上游其余：域名规则 desk（DNS/SNI 嗅探）、DoH、探测（names.probe）、按地址拉取的规则包 / IP-CIDR 路由、-client-to-client
+  - [ ] 上游其余：域名规则 desk（DNS desk / SNI 嗅探）、探测（names.probe）、按地址拉取的规则包 / IP-CIDR 路由、-client-to-client
   - [x] v0.2.5 续做：多路径 N 轨道（paths=4 实测 4/4 活跃）；首包嗅探（TLS SNI / HTTP Host / DNS-over-TCP）+ 显式域名/IP-CIDR 规则（直连/隧道/拦截）；规则包 10 列表下载与解析（`files/rules_pack.txt`，352,694 条 / 94 ms）；域名查询；流量账本（今日/7天/30天 + 直连）；IP 归属查询；QUIC-look 协议级延迟探测
   - [x] v0.2.6：同步上游 300.07 流层修复 —— 报告按计数说「整条都在」时也确认各包所载（STREAM 字节 / 流结束），关闭的流不再被连接一直保留（`stripe_count`，回归测试 `stripe_held_by_count_acknowledges_what_it_carried`）
   - [x] v0.4.0：仪表盘启动静默检查 GitHub Release，落后时显示「发现新版本」卡；通知/会话名统一为 Marmot Rust
@@ -55,6 +55,7 @@
   - [x] v0.4.9：JNI 统计/日志/连接/主机读取移到后台线程，避免核心锁住 Android 主线程导致界面卡死；清理分析器告警
   - [x] v0.4.10：悬浮玻璃菜单支持左右滑动切换（约 56px 一档）；长按菜单后拖动同样可切换，带触感反馈
   - [x] v0.4.11：QUIC-look 握手无应答时用新 UDP 源端口自动重试一次（8s + 10s），日志记录尝试次数；错误卡改为中文说明并加「重试 / 日志」按钮
+  - [x] v0.4.12：规则包每日后台检查，按 manifest 的 sha256 只下载变动列表并校验完整性；分流页新增 DoH 解析（DNSPod DoH 优先、阿里 DoH 回退，显示 A / AAAA 与域名规则判定）
   - [x] v0.3.9：合并 PR #1/#2：自定义规则集 URL 导入（YAML / Clash 文本 / dnsmasq / 纯域名与 IPv4 CIDR），持久化、24h 刷新、逐条开关；合并 PR #3：Android 快捷设置磁贴开关 VPN
   - [x] v0.3.8：UDP 隧道 socket 申请 4 MB 收发缓冲（1G 链路突发不再卡在 208 KB 内核队列）；`poll_mixed` 的 pollfd 改栈上数组，热路径不再每轮 malloc；Go 版 TUN 读批 64→128；本机 4 路径 QUIC look 实测 50 MB / 438–500 ms（约 0.85–0.91 Gbps，服务器 cap 1 Gbps）
   - [x] v0.3.7：今日按域名持久排行（`host_ledger`，重启/跨小时保留当天；流量页新增卡片）；README 图标；仓库更名 Marmot；`flutter analyze` 无 error
@@ -65,7 +66,7 @@
   - [x] v0.3.2：Flutter 退后台停轮询并通知核心（native 空闲 poll 250ms→1s、统计 5s→30s、JSON 500ms→2s）；
   - [x] v0.3.1：新增本次按域名流量（`hosts_json`，前缀嗅探域名或地址）；
   - [x] v0.3.0：速度 —— smoltcp `SOCK_BUF` 64 KB→512 KB（单流窗口 8 倍）、TUN 非阻塞批量读（最多 64 包/轮）、每轮少一次 pollfd 分配、GF(256) 乘法表（修 FEC 约 1.5×）、空闲 poll 250ms；省电 —— 后台停 500ms 统计轮询、空闲 keepalive 1s→15s；分流页补「最近判定」「实时连接」（核心 `flow_json` / `decisions_json`，JNI `nativeFlows` / `nativeDecisions`）
-  - [ ] 仍未做：通道（lanes）、DoH/names.probe、按地址自动拉规则包、-client-to-client、逐跳丢包、应用排行
+  - [ ] 仍未做：通道（lanes）、DNS 规则台/names.probe、按地址自动拉规则包、-client-to-client、逐跳丢包、应用排行
   - [ ] 多路径核心（paths / PORTS / 端口跳跃切换 / pathSet）
 - **M2 Android**（`crates/yamabiko-android` + `android/`）
   - [x] 数据面：`tunnel.rs`（look 握手 + IP-in-DATA + keepalive）、CLI `--tunnel`

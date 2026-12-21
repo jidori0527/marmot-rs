@@ -11,6 +11,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -503,6 +504,7 @@ class AppState extends ChangeNotifier {
   Map<String, int> rulesPackCounts = {};
   String rulesPackPath = '';
   bool rulesPackBusy = false;
+  int rulesPackCheckedAt = 0;
   String? _filesDir;
   int get rulesPackTotal => rulesPackCounts.values.fold(0, (a, b) => a + b);
 
@@ -684,6 +686,7 @@ class AppState extends ChangeNotifier {
     domestic = dm.isEmpty ? 'cn' : dm;
     ipv6Mode = sp.getString('ipv6') == 'tunnel' ? 'tunnel' : 'block';
     rulesPackVersion = sp.getString('rules_pack_version') ?? '';
+    rulesPackCheckedAt = sp.getInt('rules_pack_checked_at') ?? 0;
     rulesPackCounts = {};
     try {
       final raw = sp.getString('rules_pack_counts');
@@ -782,6 +785,7 @@ class AppState extends ChangeNotifier {
     }
     await customSets.load();
     unawaited(customSets.autoRefresh());
+    unawaited(autoRefreshRulesPack());
     perAppMode = sp.getString('per_app_mode') ?? 'off';
     perApp = sp.getStringList('per_app') ?? [];
     subUrl = sp.getString('sub_url') ?? '';
@@ -977,6 +981,19 @@ class AppState extends ChangeNotifier {
     return out;
   }
 
+  /// Check once a day in the background, like the Go client: the manifest is
+  /// cheap; only lists whose sha256 changed are downloaded.
+  Future<void> autoRefreshRulesPack() async {
+    if (rulesPackBusy) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    if (rulesPackPath.isNotEmpty &&
+        rulesPackVersion.isNotEmpty &&
+        now - rulesPackCheckedAt < 24 * 3600 * 1000) {
+      return;
+    }
+    await refreshRulesPack();
+  }
+
   /// Download the ten rule lists (gfw / proxy / apple / ... from the site's
   /// /rules manifest), write them as `suffix|domain|verdict` lines to
   /// files/rules_pack.txt, remember version/counts. Returns "" or an error.
@@ -1004,19 +1021,35 @@ class AppState extends ChangeNotifier {
           final file = '${e['file'] ?? ''}';
           if (file.isEmpty) continue;
           final verdict = '${e['verdict'] ?? 'proxy'}';
+          final wantSha = '${e['sha256'] ?? ''}';
           final f = File('${listDir.path}/$file');
-          String body;
-          try {
-            final bytes = await _packFetch(client, '$rulesPackBase/$file');
-            body = utf8.decode(bytes, allowMalformed: true);
-            final tmp = File('${f.path}.tmp');
-            tmp.writeAsStringSync(body, flush: true);
-            tmp.renameSync(f.path);
-          } catch (_) {
-            if (f.existsSync()) {
-              body = f.readAsStringSync();
-            } else {
-              continue;
+          String body = '';
+          var have = false;
+          if (f.existsSync()) {
+            final oldBytes = f.readAsBytesSync();
+            if (wantSha.isEmpty ||
+                sha256.convert(oldBytes).toString() == wantSha) {
+              body = utf8.decode(oldBytes, allowMalformed: true);
+              have = true;
+            }
+          }
+          if (!have) {
+            try {
+              final bytes = await _packFetch(client, '$rulesPackBase/$file');
+              if (wantSha.isNotEmpty &&
+                  sha256.convert(bytes).toString() != wantSha) {
+                throw FormatException('sha256 mismatch');
+              }
+              body = utf8.decode(bytes, allowMalformed: true);
+              final tmp = File('${f.path}.tmp');
+              tmp.writeAsStringSync(body, flush: true);
+              tmp.renameSync(f.path);
+            } catch (_) {
+              if (f.existsSync()) {
+                body = f.readAsStringSync();
+              } else {
+                continue;
+              }
             }
           }
           counts[file] = (e['count'] as num?)?.toInt() ?? 0;
@@ -1033,6 +1066,8 @@ class AppState extends ChangeNotifier {
         final sp = await SharedPreferences.getInstance();
         await sp.setString('rules_pack_version', rulesPackVersion);
         await sp.setString('rules_pack_counts', jsonEncode(rulesPackCounts));
+        rulesPackCheckedAt = DateTime.now().millisecondsSinceEpoch;
+        await sp.setInt('rules_pack_checked_at', rulesPackCheckedAt);
         notifyListeners();
         if (isConnected) await restart();
         return '';
