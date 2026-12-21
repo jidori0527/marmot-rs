@@ -38,6 +38,23 @@ class _RunPageState extends State<RunPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (s.switchingTo.isNotEmpty)
+                Center(
+                  child: Container(
+                    margin: const EdgeInsets.only(top: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).brightness == Brightness.dark
+                          ? YamabikoColors.cardDark
+                          : const Color(0xFFE4E4E9),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Text(
+                      '正在切换到「${s.switchingTo}」...',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
               const PageHeader(title: '仪表盘', trailing: ThemeToggle()),
               Expanded(
                 child: ListView(
@@ -651,7 +668,7 @@ class _SpeedMini extends StatelessWidget {
           SizedBox(
             height: 26,
             width: double.infinity,
-            child: CustomPaint(painter: _SparkPainter(points, color)),
+            child: RepaintBoundary(child: CustomPaint(painter: _SparkPainter(points, color))),
           ),
         ],
       ),
