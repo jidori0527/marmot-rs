@@ -13,6 +13,7 @@
 import 'package:flutter/material.dart';
 
 import 'app_state.dart';
+import 'custom_rule_sets_page.dart';
 import 'country_page.dart';
 import 'geo.dart';
 import 'glass.dart';
@@ -246,6 +247,21 @@ class _SplitPageState extends State<SplitPage> {
                           ),
                         ),
                     ],
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.link),
+                  title: const Text('自定义规则集'),
+                  subtitle: Text(
+                    s.customSets.files.isEmpty
+                        ? '从 URL 下载域名 / IP 规则集，走直连或隧道'
+                        : '${s.customSets.files.length} 个规则集 · '
+                            '${s.customSets.totalRules} 条',
+                  ),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => CustomRuleSetsPage(store: s.customSets),
+                    ),
                   ),
                 ),
                 AppCard(
