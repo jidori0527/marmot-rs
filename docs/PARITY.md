@@ -1,4 +1,4 @@
-# 功能对照：trial 2.9.20 → yamabiko-rs 0.3.4
+# 功能对照：trial 2.9.20 → yamabiko-rs 0.3.5
 
 对照基准是 trial（`mobile/trial`，Flutter + Go 内核）的页面与设置项。状态：
 
@@ -22,7 +22,7 @@
 | 链路详情折叠行（summary、展开） | ✅ | summary = `<rtt> ms · 质量 X` |
 | 链路详情 · 4 格（当前延迟 / 传输通道 / 累计下行 / 累计上行） | ✅ | 传输通道固定 `UDP+BBR`，没有 PMTU 数 |
 | 抗丢包成效（公网丢包 / FEC 补回 / 应用层残余 / 等级+分数+抖动） | ✅ | 用核心 `loss` / `rebuilt` / `sent_packets` / `lost` / `srtt` / `min_rtt` 计算；核心没有按跳的丢包，也没有 delivered 包计数（以 `sent−lost` 近似），数值与 trial 不会逐位相同 |
-| 多路径轨道卡片 | ✅ | v0.2.5：核心按节点 paths 配 N 条 `Conn::open_paths` 路径，stats `path_latency_ms/path_loss/path_sent/path_recv` 为每条轨道的真实握手/ACK 采样；卡片显示 N/N 活跃、每条 RTT/丢包、DATA 帧按最近成功延迟加权分发（paths=4 实测 4/4 活跃） |
+| 多路径轨道卡片 | ✅ | v0.3.4：新节点默认 `paths=4`，`Tunnel::connect_look_paths` 开 N 条 UDP 路径，`paths_json` 每路径 RTT/丢包/收发；卡片按配置数补齐缺失轨道（「未建立」），不再只显示一条 |
 
 ## 流量页
 
@@ -30,7 +30,7 @@
 |---|---|---|
 | 本次会话：字节（TUN 入/出）、实时速度折线、去向构成（STREAM / 裸 IP DATA / TUN 包 / TCP 流 / IPv6 拦截） | ✅ | `traffic_page.dart`（trial 没有这一页，是 Rust 版的会话视图） |
 | 今日 / 近 7 天 / 近 30 天 账本、直连/合计分类 | ✅ | v0.2.5：AppState 按 0.5 s 计数差累计到 `traffic_days`（SharedPreferences，保留 60 天），流量页「流量账本」卡显示今日 / 近 7 天 / 近 30 天 ↓↑ 与直连字节；没有时段分布 / 按天柱状图 |
-| 域名排行 / 应用排行 / 直连候选 / 直连节省 | ❌ | 尚无按域名/应用的流量统计 |
+| 域名排行 / 应用排行 / 直连候选 / 直连节省 | ⚠️ | v0.3.1 本次会话按域名流量（核心 `hosts_json`）已在分流页；没有持久账本排行、应用排行、直连候选/节省 |
 
 ## 分流（split_page）与通道
 
@@ -40,9 +40,9 @@
 | 域名规则（后缀/精确/关键词 → 直连/隧道/拦截） | ✅ | v0.2.5：规则卡可增删改（`NameRule`，保存 JSON）；核心 `rules::RuleSet` 以 HashMap 精确/后缀 + 关键词 + IPv4 CIDR 匹配；首包嗅探 TLS SNI / HTTP Host / DNS-over-TCP（无名字 600 ms 超时或非名字端口直接按地址判定），规则优先于家乡国家网段，命中 → 直连/流层/`sock.abort()` 拦截；改动已连接时自动重连 |
 | 通道路由（通道→节点）、新建/删除通道 | ❌ | |
 | 规则包（10 个列表）与更新、国内网段 | ✅ | v0.2.5：分流页「规则包」手动更新从 `dl.1122275.xyz/rules/manifest.json` 拉 10 份 YAML 列表（gFW/greatfire/proxy/direct/apple/icloud/private/reject/tld-not-cn/google 等，约 357,745 条），解析为精确/后缀规则写到 app `files/rules_pack.txt`，通过 `@path` 由 JNI 读取（不占 MethodChannel），实测 352,694 条去重后解析 94 ms；国家登记表内置不变。按地址自动拉取未做 |
-| 最近判定 | ❌ | 尚无判定历史环形缓冲 |
+| 最近判定 | ✅ | v0.3.0：核心 `decisions_json` 环形缓冲 64 条，分流页卡片显示域名/地址/路由/时间 |
 | 域名查询（查这个域名走哪条路） | ✅ | v0.2.5：分流页「域名查询」输入框 → JNI `nativeTryName`（手动规则 + 规则包）返回 direct/proxy/block；未命中提示按地址/家乡国家网段判定 |
-| 实时连接列表 | ❌ | 核心暂不暴露 Flow 列表 |
+| 实时连接列表 | ✅ | v0.3.0：核心 `flow_json` 暴露 host/target/route/tx/rx/age，分流页卡片 |
 | 按应用代理（不启用 / 仅选中 / 排除选中，搜索、清空） | ✅ | Kotlin VpnService `addAllowedApplication` / `addDisallowedApplication`；改动重连后生效 |
 
 ## 节点
