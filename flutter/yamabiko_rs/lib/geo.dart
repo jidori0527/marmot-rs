@@ -1,6 +1,6 @@
 // Yamabiko Android client — the flag of a node, from what its name says.
 //
-// Nodes are named by hand ("NL-01", "香港-01", "东京 BGP"); there is no
+// Nodes are named by hand ("NL-Amsterdam", "香港-01", "东京 BGP"); there is no
 // country field to read, so the name itself is the source: a two-letter
 // country code in capitals at the start, or a place name anywhere in it.
 
@@ -288,7 +288,7 @@ String flagOfCode(String cc) {
   ]);
 }
 
-/// The flag for a node: "NL-01" → 🇳🇱, "香港 01" → 🇭🇰, otherwise 🌐.
+/// The flag for a node: "NL-Amsterdam" → 🇳🇱, "香港 01" → 🇭🇰, otherwise 🌐.
 String nodeFlag(String name) {
   final code = _countryCode(name);
   if (code == null) return '🌐';
