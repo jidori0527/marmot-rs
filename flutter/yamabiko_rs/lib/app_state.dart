@@ -426,6 +426,46 @@ class NameRule {
   String get wire => '$kind|$value|$verdict';
 }
 
+/// The phone's capabilities as Android reports them: used to pick a safe
+/// default number of paths without asking the user to benchmark the phone.
+class DeviceProfile {
+  final int cores;
+  final int totalMemMb;
+  final bool lowRam;
+  final bool powerSave;
+  final int
+  thermal; // Android PowerManager thermal status: 0 none .. 6 shutdown
+
+  const DeviceProfile({
+    required this.cores,
+    required this.totalMemMb,
+    this.lowRam = false,
+    this.powerSave = false,
+    this.thermal = 0,
+  });
+
+  factory DeviceProfile.fromMap(Map<dynamic, dynamic> m) {
+    return DeviceProfile(
+      cores: (m['cores'] as num?)?.toInt() ?? 4,
+      totalMemMb: (m['totalMemMb'] as num?)?.toInt() ?? 4096,
+      lowRam: m['lowRam'] == true,
+      powerSave: m['powerSave'] == true,
+      thermal: (m['thermal'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  String get label {
+    final mem = totalMemMb >= 1024
+        ? '${(totalMemMb / 1024).toStringAsFixed(totalMemMb % 1024 == 0 ? 0 : 1)} GB'
+        : '$totalMemMb MB';
+    final b = StringBuffer('$cores 核 · $mem');
+    if (lowRam) b.write(' · 低内存');
+    if (powerSave) b.write(' · 省电');
+    if (thermal >= 4) b.write(' · 高温');
+    return b.toString();
+  }
+}
+
 class AppState extends ChangeNotifier {
   AppState._();
 
@@ -527,6 +567,53 @@ class AppState extends ChangeNotifier {
   bool _foreground = true;
   int _pollCount = 0;
 
+  /// 自动设备档位：默认开启，只限制连接路径数；节点设置保留原值。
+  bool autoProfile = true;
+  DeviceProfile deviceProfile = const DeviceProfile(cores: 4, totalMemMb: 4096);
+
+  /// 当前设备下实际使用的路径数。自动档位不会增加路径，只会按设备/省电/温度封顶。
+  int effectivePaths(NodeConfig n) {
+    final requested = n.paths.clamp(1, 8);
+    if (!autoProfile) return requested;
+    final p = deviceProfile;
+    var cap = 4;
+    if (p.powerSave || p.thermal >= 4) {
+      cap = 1;
+    } else if (p.thermal >= 2 ||
+        p.lowRam ||
+        p.cores <= 4 ||
+        p.totalMemMb <= 4096) {
+      cap = 2;
+    } else if (p.cores <= 6 || p.totalMemMb <= 6144) {
+      cap = 3;
+    }
+    return requested.clamp(1, cap);
+  }
+
+  String get autoProfileLabel {
+    final n = activeNode;
+    if (!autoProfile) {
+      return n == null ? '已关闭 · 使用节点设置' : '已关闭 · 节点设置 ${n.paths.clamp(1, 8)} 路';
+    }
+    final actual = n == null ? null : effectivePaths(n);
+    return '${deviceProfile.label}${actual == null ? '' : ' · 实际 $actual 路'} · 下次连接生效';
+  }
+
+  Future<void> setAutoProfile(bool v) async {
+    if (autoProfile == v) return;
+    autoProfile = v;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool('auto_profile', v);
+  }
+
+  Future<void> _loadDeviceProfile() async {
+    try {
+      final m = await _ch.invokeMethod<Map>('deviceProfile');
+      if (m != null) deviceProfile = DeviceProfile.fromMap(m);
+    } catch (_) {}
+  }
+
   /// 实时连接与最近判定：核心每 0.5 s 刷新一次 JSON，界面 2 s 取一次。
   List<Map<String, dynamic>> liveFlows = const [];
   List<Map<String, dynamic>> recentDecisions = const [];
@@ -540,6 +627,8 @@ class AppState extends ChangeNotifier {
     final sp = await SharedPreferences.getInstance();
     themeMode = sp.getString('theme') ?? 'auto';
     palette = sp.getString('palette') ?? 'nozomi';
+    autoProfile = sp.getBool('auto_profile') ?? true;
+    await _loadDeviceProfile();
     split = sp.getString('split') == 'global'
         ? SplitMode.global
         : SplitMode.rule;
@@ -1371,7 +1460,7 @@ class AppState extends ChangeNotifier {
         'perAppMode': perAppMode,
         'perApp': perAppMode == 'off' ? <String>[] : perApp,
         'split': split == SplitMode.global ? 'global' : 'rule',
-        'paths': node.paths,
+        'paths': effectivePaths(node),
         'rules': rulesWire,
       });
       if (ok == true) {

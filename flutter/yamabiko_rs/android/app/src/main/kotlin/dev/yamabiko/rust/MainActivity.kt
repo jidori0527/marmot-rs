@@ -1,6 +1,7 @@
 package dev.yamabiko.rust
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.DownloadManager
 import android.content.Intent
 import android.net.Uri
@@ -8,6 +9,7 @@ import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -42,6 +44,30 @@ open class MainActivity : FlutterActivity() {
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
                             }
                             finishAndRemoveTask()
+                        }
+                    }
+                    "deviceProfile" -> {
+                        try {
+                            val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+                            val mi = ActivityManager.MemoryInfo()
+                            am.getMemoryInfo(mi)
+                            val pm = getSystemService(POWER_SERVICE) as PowerManager
+                            val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) pm.currentThermalStatus else 0
+                            result.success(mapOf(
+                                "cores" to Runtime.getRuntime().availableProcessors(),
+                                "totalMemMb" to (mi.totalMem / (1024L * 1024L)).toInt(),
+                                "lowRam" to am.isLowRamDevice,
+                                "powerSave" to pm.isPowerSaveMode,
+                                "thermal" to thermal
+                            ))
+                        } catch (e: Exception) {
+                            result.success(mapOf(
+                                "cores" to Runtime.getRuntime().availableProcessors(),
+                                "totalMemMb" to 4096,
+                                "lowRam" to false,
+                                "powerSave" to false,
+                                "thermal" to 0
+                            ))
                         }
                     }
                     "startVpn" -> {

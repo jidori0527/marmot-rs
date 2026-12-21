@@ -193,6 +193,42 @@ class _SettingsPageState extends State<SettingsPage> {
                         ),
                       ),
                     ),
+                    const _SectionLabel('性能'),
+                    AppCard(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                          ),
+                          leading: Icon(
+                            Icons.speed_outlined,
+                            color: YamabikoColors.green,
+                            size: 22,
+                          ),
+                          title: const Text(
+                            '自动设备档位',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          subtitle: Text(
+                            AppState.instance.autoProfileLabel,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: YamabikoColors.muted(context),
+                            ),
+                          ),
+                          trailing: Switch.adaptive(
+                            value: AppState.instance.autoProfile,
+                            activeTrackColor: YamabikoColors.green,
+                            onChanged: AppState.instance.setAutoProfile,
+                          ),
+                        ),
+                      ),
+                    ),
                     const _SectionLabel('运行诊断'),
                     AppCard(
                       padding: const EdgeInsets.symmetric(vertical: 2),
