@@ -282,6 +282,46 @@ fn collect_rules(rules_text: &str) -> String {
     all
 }
 
+/// The node listens on a small range (15300-15307). If the configured port
+/// gets no answer, probe the other ports in parallel and connect to whichever
+/// answers first. Cheap (0.9s) and only runs after a real no-answer.
+fn scan_adjacent_port(server: &str, psk: [u8; 32], sni: &str) -> Option<String> {
+    let i = server.rfind(':')?;
+    let base: u16 = server[i + 1..].parse().ok()?;
+    if !(15300..=15307).contains(&base) {
+        return None;
+    }
+    let host = &server[..i];
+    let results: Vec<(u64, String)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (1..=7)
+            .filter_map(|off| {
+                let port = base.saturating_add(off);
+                let candidate = format!("{host}:{port}");
+                Some(scope.spawn(move || {
+                    match tsubasa_core::probe::look_rtt(
+                        &candidate,
+                        psk,
+                        sni,
+                        Duration::from_millis(900),
+                    ) {
+                        Some(ms) => (ms, candidate),
+                        None => (u64::MAX, candidate),
+                    }
+                }))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    });
+    results
+        .into_iter()
+        .filter(|(ms, _)| *ms < u64::MAX)
+        .min_by_key(|(ms, _)| *ms)
+        .map(|(_, c)| c)
+}
+
 fn run_tun(
     fd: RawFd,
     server: &str,
@@ -308,6 +348,7 @@ fn run_tun(
     // port. The full fallback to TCP/TLS is still a separate transport.
     let mut tunnel = None;
     let mut last_err = String::new();
+    let mut target = server.to_string();
     for attempt in 0..2 {
         let sock = match UdpSocket::bind("0.0.0.0:0") {
             Ok(s) => s,
@@ -316,7 +357,7 @@ fn run_tun(
                 break;
             }
         };
-        if let Err(e) = sock.connect(server) {
+        if let Err(e) = sock.connect(&target) {
             last_err = format!("connect: {e}");
             break;
         }
@@ -332,6 +373,11 @@ fn run_tun(
                 if attempt == 0 && e.contains("no answer") {
                     // A retry with a new UDP source port is cheap and often
                     // recovers from a transient NAT / node handshake drop.
+                    // If the node's port is filtered, try its other ports too.
+                    if let Some(alt) = scan_adjacent_port(server, psk, sni) {
+                        log(&format!("handshake: no answer on {target}, trying {alt}"));
+                        target = alt;
+                    }
                     continue;
                 }
                 break;
