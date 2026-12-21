@@ -226,6 +226,10 @@ open class MainActivity : FlutterActivity() {
                         val th = call.argument<String>("host") ?: ""
                         background(result) { RustTunnel.nativeTryName(tr, th) }
                     }
+                    "probeName" -> {
+                        val th = call.argument<String>("host") ?: ""
+                        background(result) { RustTunnel.nativeProbeName(th) }
+                    }
                     "stats" -> background(result) { RustTunnel.nativeStats() }
                     "downloadApk" -> {
                         val url = call.argument<String>("url") ?: ""

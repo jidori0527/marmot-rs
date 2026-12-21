@@ -50,6 +50,8 @@ static S_DIRECT_TX: AtomicU64 = AtomicU64::new(0);
 static S_DIRECT_RX: AtomicU64 = AtomicU64::new(0);
 static S_PATHS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_HOPS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static S_DNS_STATS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static S_DNS_DECISIONS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_FLOWS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_DECISIONS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_HOSTS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -103,6 +105,12 @@ fn reset_stats() {
     if let Ok(mut g) = S_HOPS_JSON.lock() {
         g.clear();
     }
+    if let Ok(mut g) = S_DNS_STATS_JSON.lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = S_DNS_DECISIONS_JSON.lock() {
+        g.clear();
+    }
     if let Ok(mut g) = S_OWNERS_UPDATE.lock() {
         *g = None;
     }
@@ -128,13 +136,17 @@ pub fn stats_json() -> String {
     let paths = if paths.is_empty() { "[]".to_string() } else { paths };
     let hops = S_HOPS_JSON.lock().map(|g| g.clone()).unwrap_or_default();
     let hops = if hops.is_empty() { "[]".to_string() } else { hops };
+    let dns = S_DNS_STATS_JSON.lock().map(|g| g.clone()).unwrap_or_default();
+    let dns = if dns.is_empty() { "{}".to_string() } else { dns };
+    let dns_decisions = S_DNS_DECISIONS_JSON.lock().map(|g| g.clone()).unwrap_or_default();
+    let dns_decisions = if dns_decisions.is_empty() { "[]".to_string() } else { dns_decisions };
     let err = S_ERR
         .lock()
         .ok()
         .and_then(|g| g.clone())
         .unwrap_or_default();
     format!(
-        "{{\"up\":{},\"session\":\"{:08x}\",\"paths\":{},\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"six_flows\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"hops\":{},\"err\":\"{}\"}}",
+        "{{\"up\":{},\"session\":\"{:08x}\",\"paths\":{},\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"six_flows\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"hops\":{},\"dns\":{},\"dns_decisions\":{},\"err\":\"{}\"}}",
         S_UP.load(Ordering::Relaxed),
         S_SESSION.load(Ordering::Relaxed),
         paths,
@@ -170,6 +182,8 @@ pub fn stats_json() -> String {
         S_DIRECT_TX.load(Ordering::Relaxed),
         S_DIRECT_RX.load(Ordering::Relaxed),
         hops,
+        dns,
+        dns_decisions,
         json_escape(&err)
     )
 }
@@ -387,6 +401,7 @@ fn run_tun(
     stop: Arc<AtomicBool>,
 ) {
     use std::time::Instant as StdInstant;
+    use tsubasa_core::names;
     use tsubasa_core::netstack::{NetStack, RouteCfg};
     use tsubasa_core::rules::RuleSet;
     use tsubasa_core::stream::{Config as StreamConfig, Conn};
@@ -570,7 +585,8 @@ fn run_tun(
     let rules = RuleSet::parse_with_lanes(&rules_all, &lane_map);
     let rule_count = rules.len();
     net.set_lanes(lane_count);
-    net.set_rules(rules);
+    net.set_rules(rules.clone());
+    let mut dns_desk = names::DnsDesk::new(rules);
     if rule_count > 0 {
         log(&format!(
             "rules: 域名/网段规则 / 规则包 {rule_count} 条（解析 {} ms）",
@@ -714,10 +730,19 @@ fn run_tun(
                         raw = true;
                     }
                     if raw {
-                        in_pkts += 1;
-                        raw_tx_bytes += p.len() as u64;
-                        if let Err(e) = tunnel.send_ip(p) {
-                            log(&format!("send_ip: {e}"));
+                        if let Some(resp) = dns_desk.intercept(p) {
+                            out_pkts += 1;
+                            rx_bytes += resp.len() as u64;
+                            raw_rx_bytes += resp.len() as u64;
+                            unsafe {
+                                let _ = libc::write(fd, resp.as_ptr() as *const libc::c_void, resp.len());
+                            }
+                        } else {
+                            in_pkts += 1;
+                            raw_tx_bytes += p.len() as u64;
+                            if let Err(e) = tunnel.send_ip(p) {
+                                log(&format!("send_ip: {e}"));
+                            }
                         }
                     }
                     read_more = nonblock;
@@ -904,6 +929,13 @@ fn run_tun(
             if let Ok(mut g) = S_DECISIONS_JSON.lock() {
                 *g = net.decisions_json();
             }
+            if let Ok(mut g) = S_DNS_STATS_JSON.lock() {
+                *g = dns_desk.stats_json();
+            }
+            if let Ok(mut g) = S_DNS_DECISIONS_JSON.lock() {
+                *g = dns_desk.decisions_json();
+            }
+            net.set_ip_rules(dns_desk.answer_routes().clone());
             if let Ok(mut g) = S_HOSTS_JSON.lock() {
                 *g = net.hosts_json();
             }
@@ -978,6 +1010,24 @@ mod jni_api {
             None => "",
         };
         let out = format!("{{\"verdict\":\"{verdict}\"}}");
+        env.new_string(out)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    /// `names.probe`: ask the domestic resolver what address this name gets
+    /// and whether that address is in the CN registry (domestic).
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeProbeName(
+        mut env: JNIEnv,
+        _class: JClass,
+        host: JString,
+    ) -> jstring {
+        let host: String = env
+            .get_string(&host)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        let out = tsubasa_core::names::probe(host.trim());
         env.new_string(out)
             .map(|s| s.into_raw())
             .unwrap_or(std::ptr::null_mut())

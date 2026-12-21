@@ -17,9 +17,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     else { completionHandler(NSError(domain: "marmot", code: 1, userInfo: [NSLocalizedDescriptionKey: "缺少配置"])); return }
     let sni = (conf[Shared.sniKey] as? String) ?? "www.cloudflare.com"
     let rules = (conf[Shared.rulesKey] as? String) ?? ""
+    let domestic = (conf[Shared.domesticKey] as? String) ?? "cn"
+    let lanes = (conf[Shared.lanesKey] as? String) ?? ""
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
-      if ym_start(server, password, sni, rules, 1) != 0 {
+      if ym_start_ex(server, password, sni, rules, 1, domestic, lanes) != 0 {
         completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: String(cString: ym_error())]))
         return
       }

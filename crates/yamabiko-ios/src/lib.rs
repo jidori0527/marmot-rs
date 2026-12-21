@@ -1,6 +1,7 @@
 //! iOS packet-tunnel engine for the Rust core. NetworkExtension owns the
 //! adapter; Swift feeds packets through `ym_input` and drains `ym_take`.
-//! The tunnel, netstack and streams are the same tsubasa-core code as Android.
+//! The tunnel, netstack, streams, lanes and DNS desk are the same
+//! tsubasa-core code as Android.
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
@@ -11,6 +12,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tsubasa_core::names;
 use tsubasa_core::netstack::{NetStack, RouteCfg};
 use tsubasa_core::rules::RuleSet;
 use tsubasa_core::stream::conn::{Config as StreamConfig, Conn};
@@ -26,6 +28,7 @@ static ERR: OnceLock<Mutex<String>> = OnceLock::new();
 static ERR_C: OnceLock<Mutex<CString>> = OnceLock::new();
 static LOGS_C: OnceLock<Mutex<CString>> = OnceLock::new();
 static STATS_C: OnceLock<Mutex<CString>> = OnceLock::new();
+static PROBE_C: OnceLock<Mutex<CString>> = OnceLock::new();
 
 fn in_q() -> &'static Mutex<VecDeque<Vec<u8>>> { IN_Q.get_or_init(|| Mutex::new(VecDeque::new())) }
 fn out_q() -> &'static Mutex<VecDeque<Vec<u8>>> { OUT_Q.get_or_init(|| Mutex::new(VecDeque::new())) }
@@ -51,7 +54,47 @@ fn cstr(p: *const c_char) -> String {
     unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
 }
 
-fn run_engine(server: String, password: String, sni: String, rules_text: String, paths: usize) {
+fn route_domestic(s: &str) -> Option<[u8; 2]> {
+    let s = s.trim().to_ascii_lowercase();
+    if s.is_empty() || s == "none" { return None; }
+    let b = s.as_bytes();
+    if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1].is_ascii_alphabetic() {
+        return Some([b[0], b[1]]);
+    }
+    None
+}
+
+struct LaneCfg {
+    name: String,
+    server: String,
+    password: String,
+    sni: String,
+    paths: usize,
+}
+
+fn parse_lanes(text: &str) -> Vec<LaneCfg> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut it = line.splitn(5, '\u{1f}');
+        let (Some(name), Some(server), Some(password), Some(sni), Some(paths)) =
+            (it.next(), it.next(), it.next(), it.next(), it.next())
+        else { continue; };
+        if name.trim().is_empty() || server.trim().is_empty() || password.is_empty() {
+            continue;
+        }
+        out.push(LaneCfg {
+            name: name.trim().to_string(),
+            server: server.trim().to_string(),
+            password: password.to_string(),
+            sni: if sni.trim().is_empty() { "www.cloudflare.com".into() } else { sni.trim().to_string() },
+            paths: paths.trim().parse().unwrap_or(1).clamp(1, tsubasa_core::tunnel::MAX_PATHS),
+        });
+    }
+    out
+}
+
+fn run_engine(server: String, password: String, sni: String, rules_text: String,
+              paths: usize, domestic: String, lanes_text: String) {
     let psk = tsubasa_core::crypto::derive_psk(password.as_bytes());
     let sock = match UdpSocket::bind("0.0.0.0:0") {
         Ok(s) => s,
@@ -63,21 +106,50 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
         Err(e) => { set_err(format!("handshake: {e}")); return; }
     };
     log(&format!("tunnel up: session {:08x} paths {}", tunnel.session.id(), tunnel.path_count()));
+
+    let mut lane_tunnels: Vec<Tunnel> = Vec::new();
+    let mut lane_map: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
+    for cfg in parse_lanes(&lanes_text) {
+        let lpsk = tsubasa_core::crypto::derive_psk(cfg.password.as_bytes());
+        let sock = match UdpSocket::bind("0.0.0.0:0") {
+            Ok(s) => s,
+            Err(e) => { log(&format!("lane {}: bind: {e}", cfg.name)); continue; }
+        };
+        if let Err(e) = sock.connect(&cfg.server) { log(&format!("lane {}: connect: {e}", cfg.name)); continue; }
+        match Tunnel::connect_look_paths(sock, lpsk, &cfg.sni, Duration::from_secs(8), cfg.paths) {
+            Ok(t) => {
+                let idx = (lane_tunnels.len() + 1) as u8;
+                log(&format!("lane {}: tunnel up: session {:08x} paths {}", cfg.name, t.session.id(), t.path_count()));
+                lane_map.insert(cfg.name, idx);
+                lane_tunnels.push(t);
+            }
+            Err(e) => log(&format!("lane {}: handshake: {e}", cfg.name)),
+        }
+    }
+
     let mut net = NetStack::new([10, 9, 0, 2], None);
-    net.set_route(RouteCfg { rule_mode: true, domestic: None });
-    net.set_rules(RuleSet::parse(&rules_text));
-    net.set_lanes(1);
-    let mut conn = Conn::new(StreamConfig {
+    net.set_route(RouteCfg { rule_mode: true, domestic: route_domestic(&domestic) });
+    let rules = RuleSet::parse_with_lanes(&rules_text, &lane_map);
+    net.set_rules(rules.clone());
+    net.set_lanes(1 + lane_tunnels.len());
+    let mut dns_desk = names::DnsDesk::new(rules);
+
+    let make_conn = || Conn::new(StreamConfig {
         client: true,
         max_packet: 1150,
         tail_repair: true,
         keepalive: Some(Duration::from_secs(5)),
         ..StreamConfig::default()
     });
+    let mut conns: Vec<Conn> = vec![make_conn()];
+    for _ in 0..lane_tunnels.len() { conns.push(make_conn()); }
     let token: u32 = {
         use std::time::{SystemTime, UNIX_EPOCH};
         SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) | 0xa500_0000
     };
+    let mut tokens: Vec<u32> = vec![token];
+    for i in 0..lane_tunnels.len() { tokens.push(token.wrapping_add((i + 1) as u32)); }
+
     READY.store(1, Ordering::SeqCst);
     let mut tun_in = 0u64; let mut tun_out = 0u64; let mut sfx = 0u64; let mut sfrx = 0u64;
     let mut last = Instant::now();
@@ -88,7 +160,11 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
         }
         for p in batch {
             tun_in += 1;
-            net.input(&p);
+            if let Some(resp) = dns_desk.intercept(&p) {
+                if let Ok(mut q) = out_q().lock() { q.push_back(resp); }
+            } else {
+                net.input(&p);
+            }
         }
         let (ips, streams) = tunnel.poll_mixed(Duration::from_millis(0));
         if let Ok(mut q) = out_q().lock() {
@@ -96,16 +172,31 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
             if q.len() > 4096 { let n = q.len() - 4096; q.drain(0..n); }
         }
         for (t, data) in streams {
-            if t == token { sfrx += 1; conn.receive(&data, Instant::now()); }
+            if t == tokens[0] { sfrx += 1; conns[0].receive(&data, Instant::now()); }
+        }
+        for li in 0..lane_tunnels.len() {
+            let (ips, streams) = lane_tunnels[li].poll_mixed(Duration::from_millis(0));
+            if let Ok(mut q) = out_q().lock() {
+                for ip in ips { tun_out += 1; q.push_back(ip); }
+                if q.len() > 4096 { let n = q.len() - 4096; q.drain(0..n); }
+            }
+            for (t, data) in streams {
+                if t == tokens[li + 1] { sfrx += 1; conns[li + 1].receive(&data, Instant::now()); }
+            }
         }
         let now = Instant::now();
-        conn.on_timers(now);
-        conn.send_all(now);
-        for p in conn.take_out() {
-            sfx += 1;
-            if let Err(e) = tunnel.send_stream(token, &p) { log(&format!("send_stream: {e}")); }
+        for i in 0..conns.len() {
+            conns[i].on_timers(now);
+            conns[i].send_all(now);
+            for p in conns[i].take_out() {
+                sfx += 1;
+                let sent = if i == 0 { tunnel.send_stream(tokens[0], &p) }
+                    else { lane_tunnels[i - 1].send_stream(tokens[i], &p) };
+                if let Err(e) = sent { log(&format!("lane {i} send_stream: {e}")); }
+            }
         }
-        for ip in net.poll(now, std::slice::from_mut(&mut conn)) {
+        net.set_ip_rules(dns_desk.answer_routes().clone());
+        for ip in net.poll(now, &mut conns) {
             tun_out += 1;
             if let Ok(mut q) = out_q().lock() {
                 q.push_back(ip);
@@ -114,14 +205,16 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
         }
         if last.elapsed() >= Duration::from_millis(500) {
             last = Instant::now();
-            let st = conn.stats();
+            let st = conns[0].stats();
             let loss = if st.loss.is_finite() && st.loss > 0.0 { st.loss * 100.0 } else { 0.0 };
             let bw = if st.bandwidth.is_finite() && st.bandwidth > 0.0 { st.bandwidth / 1e6 } else { 0.0 };
             let j = format!(
-                "{{\"tun_in\":{},\"tun_out\":{},\"flows\":{},\"directs\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"rtt_ms\":{:.1},\"loss_pct\":{:.2},\"btlbw_mbps\":{:.2}}}",
+                "{{\"tun_in\":{},\"tun_out\":{},\"flows\":{},\"directs\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"rtt_ms\":{:.1},\"loss_pct\":{:.2},\"btlbw_mbps\":{:.2},\"paths\":{},\"lanes\":{},\"dns\":{},\"dns_decisions\":{}}}",
                 tun_in, tun_out, net.flows(), net.directs(), sfx, sfrx,
                 tunnel.sent, tunnel.recv,
-                st.srtt.as_secs_f64() * 1000.0, loss, bw
+                st.srtt.as_secs_f64() * 1000.0, loss, bw,
+                tunnel.path_count(), lane_tunnels.len(),
+                dns_desk.stats_json(), dns_desk.decisions_json()
             );
             if let Ok(mut g) = stats().lock() { *g = j; }
         }
@@ -134,18 +227,27 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
 #[no_mangle]
 pub extern "C" fn ym_start(server: *const c_char, password: *const c_char, sni: *const c_char,
                            rules: *const c_char, paths: i32) -> i32 {
+    ym_start_ex(server, password, sni, rules, paths, b"".as_ptr() as *const c_char,
+                b"".as_ptr() as *const c_char)
+}
+
+#[no_mangle]
+pub extern "C" fn ym_start_ex(server: *const c_char, password: *const c_char, sni: *const c_char,
+                              rules: *const c_char, paths: i32, domestic: *const c_char,
+                              lanes: *const c_char) -> i32 {
     STOP.store(false, Ordering::SeqCst);
     READY.store(0, Ordering::SeqCst);
     if let Ok(mut g) = err().lock() { g.clear(); }
     if let Ok(mut q) = in_q().lock() { q.clear(); }
     if let Ok(mut q) = out_q().lock() { q.clear(); }
     let server = cstr(server); let password = cstr(password); let sni = cstr(sni); let rules_text = cstr(rules);
+    let domestic = cstr(domestic); let lanes = cstr(lanes);
     if server.is_empty() || password.is_empty() {
         set_err("server and password are required".into());
         return -1;
     }
     let paths = paths.max(1) as usize;
-    thread::spawn(move || run_engine(server, password, sni, rules_text, paths));
+    thread::spawn(move || run_engine(server, password, sni, rules_text, paths, domestic, lanes));
     0
 }
 
@@ -186,10 +288,20 @@ pub extern "C" fn ym_take(buf: *mut u8, cap: usize) -> i32 {
 }
 
 #[no_mangle]
+pub extern "C" fn ym_probe_name(host: *const c_char) -> *const c_char {
+    let h = cstr(host);
+    let out = names::probe(h.trim());
+    let c = CString::new(out).unwrap_or_else(|_| CString::new("{}").unwrap());
+    let g = PROBE_C.get_or_init(|| Mutex::new(CString::new("{}").unwrap()));
+    if let Ok(mut slot) = g.lock() { *slot = c; return slot.as_ptr(); }
+    b"\0".as_ptr() as *const c_char
+}
+
+#[no_mangle]
 pub extern "C" fn ym_stop() { STOP.store(true, Ordering::SeqCst); }
 
 #[no_mangle]
-pub extern "C" fn ym_version() -> *const c_char { b"0.9.0-ios\0".as_ptr() as *const c_char }
+pub extern "C" fn ym_version() -> *const c_char { b"0.10.0-ios\0".as_ptr() as *const c_char }
 
 #[no_mangle]
 pub extern "C" fn ym_error() -> *const c_char {

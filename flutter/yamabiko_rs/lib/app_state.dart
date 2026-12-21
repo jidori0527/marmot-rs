@@ -365,6 +365,12 @@ class RustStats {
   final int directFlows;
   final int directTx;
   final int directRx;
+  final int dnsQuestions;
+  final int dnsDirect;
+  final int dnsBlocked;
+  final int dnsPassed;
+  final int dnsRoutes;
+  final List<Map<String, dynamic>> dnsDecisions;
   final String err;
 
   const RustStats({
@@ -402,6 +408,12 @@ class RustStats {
     required this.directFlows,
     required this.directTx,
     required this.directRx,
+    required this.dnsQuestions,
+    required this.dnsDirect,
+    required this.dnsBlocked,
+    required this.dnsPassed,
+    required this.dnsRoutes,
+    required this.dnsDecisions,
     required this.err,
   });
 
@@ -451,6 +463,15 @@ class RustStats {
         directFlows: n('direct_flows'),
         directTx: n('direct_tx'),
         directRx: n('direct_rx'),
+        dnsQuestions: ((m['dns'] as Map?)?['questions'] as num?)?.toInt() ?? 0,
+        dnsDirect: ((m['dns'] as Map?)?['direct'] as num?)?.toInt() ?? 0,
+        dnsBlocked: ((m['dns'] as Map?)?['blocked'] as num?)?.toInt() ?? 0,
+        dnsPassed: ((m['dns'] as Map?)?['passed'] as num?)?.toInt() ?? 0,
+        dnsRoutes: ((m['dns'] as Map?)?['routes'] as num?)?.toInt() ?? 0,
+        dnsDecisions: [
+          for (final d in (m['dns_decisions'] is List ? m['dns_decisions'] as List : const []))
+            if (d is Map) Map<String, dynamic>.from(d),
+        ],
         err: (m['err'] as String?) ?? '',
       );
     } catch (_) {
@@ -1091,6 +1112,19 @@ class AppState extends ChangeNotifier {
       if (m is Map) return '${m['verdict'] ?? ''}';
     } catch (_) {}
     return '';
+  }
+
+  /// names.probe: ask domestic DNS and report whether the answer is in the
+  /// home-country registry.
+  Future<Map<String, dynamic>> probeNameRule(String host) async {
+    final h = host.trim().toLowerCase();
+    if (h.isEmpty) return const {'ok': false, 'error': 'empty'};
+    try {
+      final raw = await _ch.invokeMethod<String>('probeName', {'host': h}) ?? '';
+      final m = jsonDecode(raw);
+      if (m is Map) return Map<String, dynamic>.from(m);
+    } catch (_) {}
+    return const {'ok': false, 'error': 'unavailable'};
   }
 
   Future<String> appFilesDir() async {

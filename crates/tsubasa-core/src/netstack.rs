@@ -9,6 +9,7 @@
 //! 300.04); IPv6 without one is refused by the caller.
 
 use std::collections::{HashMap, VecDeque};
+use std::net::Ipv4Addr;
 use std::time::{Duration, Instant as StdInstant};
 
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
@@ -183,6 +184,8 @@ pub struct NetStack {
     lanes: usize,
     route: RouteCfg,
     rules: RuleSet,
+    /// Per-address route overrides learned from the DNS desk.
+    ip_rules: HashMap<Ipv4Addr, Action>,
     /// The stack's own IPv4 address; flows get their local endpoint from it.
     local: Ipv4Address,
     /// Whether the stack was given an IPv6 address (route.ipv6 = tunnel).
@@ -230,6 +233,7 @@ impl NetStack {
             lanes: 1,
             route: RouteCfg::default(),
             rules: RuleSet::default(),
+            ip_rules: HashMap::new(),
             local: ip,
             v6: local6.is_some(),
             sixes: 0,
@@ -256,6 +260,11 @@ impl NetStack {
 
     pub fn rules(&self) -> &RuleSet {
         &self.rules
+    }
+
+    /// Address overrides learned from DNS answers (for names ruled direct).
+    pub fn set_ip_rules(&mut self, r: HashMap<Ipv4Addr, Action>) {
+        self.ip_rules = r;
     }
 
     /// Flows dialled directly since the stack was made / bytes each way.
@@ -434,7 +443,9 @@ impl NetStack {
                             .as_deref()
                             .and_then(|h| rules.domain(h))
                             .or_else(|| match f.remote {
-                                IpAddress::Ipv4(a) => rules.ipv4(a),
+                                IpAddress::Ipv4(a) => rules
+                                    .ipv4(a)
+                                    .or_else(|| self.ip_rules.get(&a).copied()),
                                 _ => None,
                             });
                         let took: &'static str = match by_rule {

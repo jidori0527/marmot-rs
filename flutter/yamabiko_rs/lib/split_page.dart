@@ -34,6 +34,8 @@ class _SplitPageState extends State<SplitPage> {
   final _tryCtrl = TextEditingController();
   String _tryResult = '';
   bool _trying = false;
+  String _probeResult = '';
+  bool _probing = false;
 
   @override
   void dispose() {
@@ -565,7 +567,7 @@ class _SplitPageState extends State<SplitPage> {
                           ),
                           const SizedBox(width: 6),
                           const Text(
-                            '域名查询',
+                            'DNS 规则台 · names.probe',
                             style: TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w600,
@@ -575,7 +577,7 @@ class _SplitPageState extends State<SplitPage> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '规则判定 + DoH 解析 A / AAAA（NextDNS 优先，Cloudflare / Google 回退）',
+                        'DNS 直连/拦截 + 规则判定 + DoH A/AAAA；names.probe 用国内 DNS 探测归属',
                         style: TextStyle(
                           fontSize: 11,
                           height: 1.45,
@@ -603,8 +605,41 @@ class _SplitPageState extends State<SplitPage> {
                             onPressed: _trying ? null : _tryName,
                             child: Text(_trying ? '…' : '查询'),
                           ),
+                          const SizedBox(width: 6),
+                          OutlinedButton(
+                            onPressed: _probing ? null : _probeName,
+                            child: Text(_probing ? '…' : '探测'),
+                          ),
                         ],
                       ),
+                      Padding(
+                        padding: const EdgeInsets.only(top: 8),
+                        child: Text(
+                          'DNS 询问 ${st?.dnsQuestions ?? 0} · 直连 ${st?.dnsDirect ?? 0} · 拦截 ${st?.dnsBlocked ?? 0} · 通过 ${st?.dnsPassed ?? 0} · 路由 ${st?.dnsRoutes ?? 0}',
+                          style: TextStyle(fontSize: 11, color: YamabikoColors.muted(context)),
+                        ),
+                      ),
+                      if ((st?.dnsDecisions ?? const []).isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              for (final d in (st?.dnsDecisions ?? const []).take(6))
+                                Text(
+                                  '${d['name']} → ${d['verdict']}${(d['addrs'] is List && (d['addrs'] as List).isNotEmpty) ? '  ${(d['addrs'] as List).join(', ')}' : ''}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11),
+                                ),
+                            ],
+                          ),
+                        ),
+                      if (_probeResult.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(_probeResult, style: const TextStyle(fontSize: 11, height: 1.4)),
+                        ),
                       if (_tryResult.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.only(top: 8),
@@ -822,6 +857,25 @@ class _SplitPageState extends State<SplitPage> {
         ),
       ),
     );
+  }
+
+  Future<void> _probeName() async {
+    final h = _tryCtrl.text.trim();
+    if (h.isEmpty) return;
+    setState(() {
+      _probing = true;
+      _probeResult = '';
+    });
+    final r = await AppState.instance.probeNameRule(h);
+    if (!mounted) return;
+    final ok = r['ok'] == true;
+    final addrs = (r['addrs'] is List) ? (r['addrs'] as List).join(', ') : '';
+    setState(() {
+      _probing = false;
+      _probeResult = ok
+          ? '$h · names.probe → ${r['domestic'] == true ? '国内解析（直连候选）' : '海外解析（经隧道）'}${addrs.isNotEmpty ? ' · $addrs' : ''}'
+          : '$h · names.probe 失败：${r['error'] ?? '无应答'}';
+    });
   }
 
   Future<void> _tryName() async {

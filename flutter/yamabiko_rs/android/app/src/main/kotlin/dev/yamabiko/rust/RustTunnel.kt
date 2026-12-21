@@ -25,6 +25,8 @@ object RustTunnel {
 
     external fun nativeTryName(rules: String, host: String): String?
 
+    external fun nativeProbeName(host: String): String?
+
     /** Stop the loop and join its thread. */
     external fun nativeStop(handle: Long)
 
