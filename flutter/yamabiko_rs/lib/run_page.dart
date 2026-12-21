@@ -840,9 +840,31 @@ class _TracksCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final st = s.isConnected ? s.stats : null;
-    final expected = (s.activeNode?.paths ?? 1).clamp(1, 8);
+    final configured = (s.activeNode?.paths ?? 1).clamp(1, 8);
     final all = st?.paths ?? const <PathStat>[];
-    final list = _visibleTracks(all, expected);
+    // The card always shows every configured path. A session that only
+    // reported one path (an older core, or extra-path handshakes not yet
+    // answered) gets placeholder rows instead of silently collapsing to one.
+    final expected = configured > all.length ? configured : all.length;
+    final visible = _visibleTracks(all, expected);
+    final list = <PathStat>[...visible];
+    final have = {for (final p in list) p.id};
+    for (var id = 0; id < expected; id++) {
+      if (!have.contains(id)) {
+        list.add(
+          PathStat(
+            id: id,
+            active: false,
+            dead: true,
+            rttMs: 0,
+            loss: null,
+            sent: 0,
+            received: 0,
+          ),
+        );
+      }
+    }
+    list.sort((a, b) => a.id.compareTo(b.id));
     final single = list.length == 1 && expected <= 1;
     final activeCount = list.where((p) => p.active).length;
     final trailing = st != null
@@ -910,7 +932,9 @@ class _TracksCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 4),
                     Text(
-                      (single ? st.hasLink : p.active) ? '活跃' : '待命',
+                      (single ? st.hasLink : p.active)
+                          ? '活跃'
+                          : (p.dead && p.sent == 0 ? '未建立' : '待命'),
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,

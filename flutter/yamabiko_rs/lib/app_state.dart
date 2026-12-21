@@ -48,7 +48,7 @@ class NodeConfig {
     this.tunAddr = '',
     this.obfs = true,
     this.obfsPrefix = 'none',
-    this.paths = 1,
+    this.paths = 4,
     this.transport = 'auto',
     this.hop = '',
     this.fec = true,
@@ -99,7 +99,7 @@ class NodeConfig {
     if (server.isEmpty) return null;
     final rawSni = (raw['sni'] as String?) ?? '';
     final rawLook = ((raw['look'] as String?) ?? '').toLowerCase();
-    final paths = (raw['paths'] as num?)?.toInt() ?? 1;
+    final paths = (raw['paths'] as num?)?.toInt() ?? 4;
     return NodeConfig(
       id: (raw['id'] as String?) ?? '',
       name: (raw['name'] as String?) ?? '',
@@ -182,7 +182,7 @@ class NodeConfig {
       tunAddr: (q['tun'] ?? q['tunAddr'] ?? '').trim(),
       obfs: obfsOn,
       obfsPrefix: obfsRaw == 'tls' ? 'tls' : 'none',
-      paths: (int.tryParse(q['paths'] ?? '') ?? 1).clamp(1, 8),
+      paths: (int.tryParse(q['paths'] ?? '') ?? 4).clamp(1, 8),
       transport: _normTransport(q['transport']),
       hop: (q['hop'] ?? '').trim(),
       fec: (q['fec'] ?? 'true').toLowerCase() != 'false',
@@ -1098,7 +1098,7 @@ class AppState extends ChangeNotifier {
     String tunAddr = '',
     bool obfs = true,
     String obfsPrefix = 'none',
-    int paths = 1,
+    int paths = 4,
     String transport = 'auto',
     String hop = '',
     bool fec = true,
@@ -1146,7 +1146,7 @@ class AppState extends ChangeNotifier {
     String tunAddr = '',
     bool obfs = true,
     String obfsPrefix = 'none',
-    int paths = 1,
+    int paths = 4,
     String transport = 'auto',
     String hop = '',
     bool fec = true,
