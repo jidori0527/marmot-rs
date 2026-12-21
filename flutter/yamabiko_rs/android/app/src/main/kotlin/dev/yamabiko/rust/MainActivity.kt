@@ -88,6 +88,10 @@ class MainActivity : FlutterActivity() {
                         }.start()
                     }
                     "stats" -> result.success(RustTunnel.nativeStats())
+                    "setForeground" -> {
+                        RustTunnel.nativeSetForeground(call.arguments as? Boolean ?: true)
+                        result.success(null)
+                    }
                     "flows" -> result.success(RustTunnel.nativeFlows())
                     "decisions" -> result.success(RustTunnel.nativeDecisions())
                     "hosts" -> result.success(RustTunnel.nativeHosts())

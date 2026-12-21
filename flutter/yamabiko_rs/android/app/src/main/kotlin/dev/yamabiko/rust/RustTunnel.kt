@@ -35,6 +35,9 @@ object RustTunnel {
     /** The last 64 route decisions as a JSON array, newest first. */
     external fun nativeDecisions(): String
 
+    /** Tells the native poll loop whether the app is on screen. */
+    external fun nativeSetForeground(on: Boolean)
+
     /** This session's bytes per host, heaviest first. */
     external fun nativeHosts(): String
 
