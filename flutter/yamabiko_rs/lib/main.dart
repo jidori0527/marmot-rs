@@ -17,6 +17,25 @@ import 'traffic_page.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
+// Run the normal connection path without building the dashboard or keeping a
+// second copy of the current node, per-app filters, and routing rules.
+@pragma('vm:entry-point')
+Future<void> startFromTile() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final state = AppState.instance;
+  var openApp = false;
+  try {
+    await state.load();
+    final node = state.activeNode;
+    openApp = node == null || node.server.isEmpty || node.password.isEmpty;
+    if (!openApp && !state.running) await state.start();
+  } catch (_) {
+    openApp = true;
+  } finally {
+    await const MethodChannel('yamabiko_rs').invokeMethod('finishTile', openApp);
+  }
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final sp = await SharedPreferences.getInstance();

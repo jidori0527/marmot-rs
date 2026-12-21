@@ -111,13 +111,20 @@ class YamabikoRustVpnService : VpnService() {
         }
         tun = pfd
         handle = RustTunnel.nativeStart(pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules)
-        isUp = handle != 0L
+        if (handle == 0L) {
+            stopTunnel()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        isUp = true
+        VpnTileService.refresh()
         Log.i(TAG, "tunnel started handle=$handle fd=${pfd.fd}")
         return START_STICKY
     }
 
     private fun stopTunnel() {
         isUp = false
+        VpnTileService.refresh()
         if (handle != 0L) {
             RustTunnel.nativeStop(handle)
             handle = 0
