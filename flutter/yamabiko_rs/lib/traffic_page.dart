@@ -10,8 +10,15 @@ import 'app_state.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
-class TrafficPage extends StatelessWidget {
+class TrafficPage extends StatefulWidget {
   const TrafficPage({super.key});
+
+  @override
+  State<TrafficPage> createState() => _TrafficPageState();
+}
+
+class _TrafficPageState extends State<TrafficPage> {
+  bool _apps = false;
 
   @override
   Widget build(BuildContext context) {
@@ -32,7 +39,11 @@ class TrafficPage extends StatelessWidget {
                     _TodayHero(s: s),
                     _SpeedCard(s: s),
                     _WeekBars(s: s),
-                    _HostLedgerCard(s: s),
+                    _HostLedgerCard(
+                      s: s,
+                      apps: _apps,
+                      onMode: (v) => setState(() => _apps = v),
+                    ),
                   ],
                 ),
               ),
@@ -561,24 +572,104 @@ String _fmtSpeed(double kbps) {
   return '${(kbps / 1024).toStringAsFixed(2)} MB/s';
 }
 
-class _HostLedgerCard extends StatelessWidget {
-  final AppState s;
-  const _HostLedgerCard({required this.s});
+class _RankMode extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final Color accent;
+  const _RankMode({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    required this.accent,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final rows = s.topHosts(8);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+        decoration: BoxDecoration(
+          color: selected
+              ? accent.withValues(alpha: 0.14)
+              : YamabikoColors.muted(context).withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected
+                ? accent.withValues(alpha: 0.35)
+                : Colors.transparent,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: selected ? accent : YamabikoColors.muted(context),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _HostLedgerCard extends StatelessWidget {
+  final AppState s;
+  final bool apps;
+  final ValueChanged<bool> onMode;
+  const _HostLedgerCard({
+    required this.s,
+    required this.apps,
+    required this.onMode,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = apps ? s.topApps(8) : s.topHosts(8);
     final total = rows.fold<int>(0, (a, e) => a + e.value[0] + e.value[1]);
     final accent = YamabikoColors.green;
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const SectionHeader('今日域名排行', trailing: '按域名 · 持久'),
-          const SizedBox(height: 10),
+          SectionHeader(apps ? '今日应用排行' : '今日域名排行', trailing: '持久'),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              _RankMode(
+                label: '域名',
+                selected: !apps,
+                onTap: () => onMode(false),
+                accent: accent,
+              ),
+              const SizedBox(width: 6),
+              _RankMode(
+                label: '应用',
+                selected: apps,
+                onTap: () => onMode(true),
+                accent: accent,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  apps ? '按系统归属统计' : '按域名累计',
+                  textAlign: TextAlign.right,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: YamabikoColors.muted(context),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
           if (rows.isEmpty)
             Text(
-              '连接后按域名累计，重启后仍保留今天的排行',
+              apps
+                  ? '连接后按应用累计；Android 会查询每个连接的归属'
+                  : '连接后按域名累计，重启后仍保留今天的排行',
               style: TextStyle(
                 fontSize: 12,
                 color: YamabikoColors.muted(context),

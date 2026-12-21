@@ -4,15 +4,20 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.util.Log
+import java.net.InetSocketAddress
 
 /** VpnService shell: build the TUN, hand its fd to Rust, keep a notification. */
 class YamabikoRustVpnService : VpnService() {
     private var tun: ParcelFileDescriptor? = null
     private var handle: Long = 0
+    private var ownerGen: Int = 0
+    private val ownerNames = HashMap<Int, String>()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -117,13 +122,106 @@ class YamabikoRustVpnService : VpnService() {
             return START_NOT_STICKY
         }
         isUp = true
+        startOwnerLoop()
         VpnTileService.refresh()
         Log.i(TAG, "tunnel started handle=$handle fd=${pfd.fd}")
         return START_STICKY
     }
 
+    /** Names the app behind each TCP flow the core has bytes for. The core
+     *  keeps the per-app ledger; this loop only asks Android who owns a
+     *  socket, because ConnectivityManager answers the active VPN itself. */
+    private fun startOwnerLoop() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val gen = ++ownerGen
+        Thread({ ownerLoop(gen) }, "yamabiko-owners").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun ownerLoop(gen: Int) {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        while (isUp && gen == ownerGen) {
+            try {
+                val ms = if (interactive()) 2500L else 60000L
+                Thread.sleep(ms)
+            } catch (_: InterruptedException) {
+                break
+            }
+            if (!isUp || gen != ownerGen) break
+            val pending = try {
+                RustTunnel.nativeOwners()
+            } catch (_: Throwable) {
+                continue
+            }
+            if (pending.isBlank()) continue
+            val out = StringBuilder()
+            for (line in pending.lineSequence()) {
+                if (line.isBlank()) continue
+                val bar = line.indexOf('|')
+                if (bar <= 0) continue
+                val local = line.substring(0, bar)
+                val remote = line.substring(bar + 1)
+                var uid = -1
+                try {
+                    uid = ownerUid(cm, local, remote)
+                } catch (_: Throwable) {
+                }
+                var label = ""
+                if (uid >= 0) {
+                    label = ownerNames.getOrPut(uid) { appLabel(uid) }
+                }
+                out.append(local).append('|').append(remote).append('|')
+                    .append(label.replace('|', ' ')).append('\n')
+            }
+            try {
+                RustTunnel.nativeSetOwners(out.toString())
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun ownerUid(cm: ConnectivityManager, local: String, remote: String): Int {
+        val l = hostPort(local)
+        val r = hostPort(remote)
+        return cm.getConnectionOwnerUid(
+            6,
+            InetSocketAddress(l.first, l.second),
+            InetSocketAddress(r.first, r.second),
+        )
+    }
+
+    private fun hostPort(s: String): Pair<String, Int> {
+        val i = s.lastIndexOf(':')
+        if (i <= 0) return Pair(s, 0)
+        val host = s.substring(0, i).trim('[', ']')
+        return Pair(host, s.substring(i + 1).toIntOrNull() ?: 0)
+    }
+
+    private fun appLabel(uid: Int): String {
+        val pm = packageManager
+        val pkg = try {
+            pm.getPackagesForUid(uid)?.firstOrNull()
+        } catch (_: Throwable) {
+            null
+        } ?: return ""
+        return try {
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        } catch (_: Throwable) {
+            pkg
+        }
+    }
+
+    private fun interactive(): Boolean {
+        val pm = getSystemService(PowerManager::class.java) ?: return true
+        return pm.isInteractive
+    }
+
     private fun stopTunnel() {
         isUp = false
+        ownerGen++
+        ownerNames.clear()
         VpnTileService.refresh()
         if (handle != 0L) {
             RustTunnel.nativeStop(handle)

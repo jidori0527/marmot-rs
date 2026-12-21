@@ -71,7 +71,8 @@
   - [x] v0.3.2：Flutter 退后台停轮询并通知核心（native 空闲 poll 250ms→1s、统计 5s→30s、JSON 500ms→2s）；
   - [x] v0.3.1：新增本次按域名流量（`hosts_json`，前缀嗅探域名或地址）；
   - [x] v0.3.0：速度 —— smoltcp `SOCK_BUF` 64 KB→512 KB（单流窗口 8 倍）、TUN 非阻塞批量读（最多 64 包/轮）、每轮少一次 pollfd 分配、GF(256) 乘法表（修 FEC 约 1.5×）、空闲 poll 250ms；省电 —— 后台停 500ms 统计轮询、空闲 keepalive 1s→15s；分流页补「最近判定」「实时连接」（核心 `flow_json` / `decisions_json`，JNI `nativeFlows` / `nativeDecisions`）
-  - [ ] 仍未做：通道（lanes）、DNS 规则台/names.probe、按地址自动拉规则包、-client-to-client、逐跳丢包、应用排行
+  - [x] 0.5.0 开发中：应用排行接入 —— Rust 核心按流累计应用字节 + `pending_owners`/`set_owners` 归属；Android VpnService 用 `getConnectionOwnerUid` 标注应用；流量页排行卡支持域名 / 应用切换，今日应用账本持久化；实时连接显示应用名（MuMu 实测浏览器 127.2 KB，重启保留）
+  - [ ] 仍未做：通道（lanes）、DNS 规则台/names.probe、按地址自动拉规则包、-client-to-client、逐跳丢包、TCP/TLS 回退、热切换
   - [ ] 多路径核心（paths / PORTS / 端口跳跃切换 / pathSet）
 - **M2 Android**（`crates/yamabiko-android` + `android/`）
   - [x] 数据面：`tunnel.rs`（look 握手 + IP-in-DATA + keepalive）、CLI `--tunnel`

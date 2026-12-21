@@ -36,7 +36,7 @@
 |---|---|---|
 | 本次会话：字节（TUN 入/出）、实时速度折线、去向构成（STREAM / 裸 IP DATA / TUN 包 / TCP 流 / IPv6 拦截） | ✅ | `traffic_page.dart`（trial 没有这一页，是 Rust 版的会话视图） |
 | 今日 / 近 7 天 / 近 30 天 账本、直连/合计分类 | ✅ | v0.2.5：AppState 按 0.5 s 计数差累计到 `traffic_days`（SharedPreferences，保留 60 天），流量页「流量账本」卡显示今日 / 近 7 天 / 近 30 天 ↓↑ 与直连字节；没有时段分布 / 按天柱状图 |
-| 域名排行 / 应用排行 / 直连候选 / 直连节省 | ⚠️ | v0.3.7：今日按域名持久排行（`host_ledger`，重启/跨小时保留当天；核心仍只报前 20）；无应用排行、直连候选/节省 |
+| 域名排行 / 应用排行 / 直连候选 / 直连节省 | ⚠️ | 域名排行：今日按域名持久排行（`host_ledger`，重启/跨小时保留当天）。应用排行（0.5.0 开发中）：Rust 核心按流归属累计应用字节，Android `ConnectivityManager.getConnectionOwnerUid` 标注应用，Flutter 今日 `app_ledger` 持久化；流量页排行卡可在域名 / 应用间切换，实时连接显示应用名。仅统计 TCP 流，UDP/裸 IP 未归属；无直连候选 / 直连节省 |
 
 ## 分流（split_page）与通道
 
@@ -80,7 +80,7 @@
 
 - 通道（多出口节点）、最近判定历史、实时连接列表
 - DNS 规则台、names.probe（按地址自动拉规则包）
-- 流量账本的按小时 / 按域名 / 按应用统计（目前只有按天总量与直连分类）
+- 流量账本的按小时 / 按域名 / 按应用统计（按小时、按域名已做；应用排行见 0.5.0 开发中，仅 TCP）
 - 逐跳丢包（hops）与 delivered 包计数
 - 节点热切换（不断线切换节点）
 - 应用内更新下载/安装
@@ -101,7 +101,7 @@
 - **IP 归属查询**：设置 → 流量·IP 归属查询（`ip_lookup_page.dart`，v0.4.13 起 ipwho.is HTTPS，留空查当前出口）。
 - **协议级延迟探测**：`tsubasa-core/src/probe.rs::look_rtt`（Chrome QUIC-look 握手，1.8 s 超时）；JNI `nativeProbe`；代理页标题栏测速按钮并行探测全部节点，每行显示 ms / 超时。
 - **验证（MuMu，v0.2.5）**：`cargo test` 27 通过（tsubasa-core 25 + yamabiko-android 2）；规则包日志 352,694 条 / 解析 94 ms；手工规则 example.com 精确=直连时 `direct=1 sfx=0` 且 example.com 载入；`www.apple.com`（规则包 direct 后缀）载入且 direct=1；paths=4 仪表盘 4/4 活跃；域名查询 `www.apple.com → 直连（命中规则）`；流量账本今日有累计；IP 查询显示出口归属；延迟探测显示 240 ms / 465 ms。
-- **仍未做**：通道（lanes）、DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、per-hop loss / delivered、热切换、流量按域名/应用持久排行。
+- **仍未做**：通道（lanes）、DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、per-hop loss / delivered、热切换、流量按域名/应用持久排行。（应用排行已在 0.5.0 开发中接入，见上）
 
 
 ## 0.2.4 新增（同步上游 300.04 / 300.05 到 Rust 重写）

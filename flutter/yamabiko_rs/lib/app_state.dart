@@ -609,6 +609,14 @@ class AppState extends ChangeNotifier {
   String _hostLedgerDay = '';
   DateTime? _hostSavedAt;
   Map<String, List<int>> _lastHostBytes = {};
+  // 今日按应用账本: application label -> [tx, rx] bytes; the Rust core
+  // attributes flows via Android's ConnectivityManager owner lookup, and
+  // AppState folds the session totals into this persistent daily ledger.
+  Map<String, List<int>> appToday = {};
+  String _appLedgerDay = '';
+  DateTime? _appSavedAt;
+  Map<String, List<int>> _lastAppBytes = {};
+  List<Map<String, dynamic>> appBytes = const [];
 
   // Connection.
   bool running = false;
@@ -826,6 +834,31 @@ class AppState extends ChangeNotifier {
       }
     } catch (_) {}
     rulesPackPath = '';
+
+    appToday = {};
+    _appLedgerDay = '';
+    try {
+      final rawApps = sp.getString('app_ledger');
+      if (rawApps != null && rawApps.isNotEmpty) {
+        final m = jsonDecode(rawApps);
+        if (m is Map &&
+            m['day'] == dayKey(DateTime.now()) &&
+            m['apps'] is Map) {
+          _appLedgerDay = '${m['day']}';
+          final apps = m['apps'] as Map;
+          for (final e in apps.entries) {
+            final v = e.value;
+            if (v is List) {
+              final l = [for (final x in v.take(2)) (x as num?)?.toInt() ?? 0];
+              while (l.length < 2) {
+                l.add(0);
+              }
+              appToday['${e.key}'] = l;
+            }
+          }
+        }
+      }
+    } catch (_) {}
     try {
       final dir = await appFilesDir();
       if (dir.isNotEmpty) {
@@ -1591,6 +1624,8 @@ class AppState extends ChangeNotifier {
     connecting = true;
     lastError = '';
     stats = null;
+    _lastAppBytes = {};
+    appBytes = const [];
     _resetSpeed();
     notifyListeners();
     try {
@@ -1841,6 +1876,61 @@ class AppState extends ChangeNotifier {
     return rows.take(n).toList();
   }
 
+  /// Today's per-app bytes, heaviest first.
+  List<MapEntry<String, List<int>>> topApps(int n) {
+    final rows = appToday.entries.toList()
+      ..sort((a, b) {
+        final sa = a.value[0] + a.value[1];
+        final sb = b.value[0] + b.value[1];
+        return sb.compareTo(sa);
+      });
+    return rows.take(n).toList();
+  }
+
+  /// Fold the core's session-cumulative app bytes into today's persistent
+  /// ledger, like _foldHosts does for domains.
+  void _foldApps() {
+    final day = dayKey(DateTime.now());
+    if (_appLedgerDay != day) {
+      appToday = {};
+      _appLedgerDay = day;
+      _lastAppBytes = {};
+    }
+    var changed = false;
+    for (final row in appBytes) {
+      final label = '${row['label'] ?? ''}'.trim();
+      if (label.isEmpty) continue;
+      final tx = (row['tx'] as num?)?.toInt() ?? 0;
+      final rx = (row['rx'] as num?)?.toInt() ?? 0;
+      final prev = _lastAppBytes[label] ?? const [0, 0];
+      final dtx = tx > prev[0] ? tx - prev[0] : 0;
+      final drx = rx > prev[1] ? rx - prev[1] : 0;
+      _lastAppBytes[label] = [tx, rx];
+      if (dtx == 0 && drx == 0) continue;
+      final v = appToday[label] ?? [0, 0];
+      v[0] += dtx;
+      v[1] += drx;
+      appToday[label] = v;
+      changed = true;
+    }
+    if (!changed) return;
+    final now = DateTime.now();
+    if (_appSavedAt == null || now.difference(_appSavedAt!).inSeconds >= 15) {
+      _appSavedAt = now;
+      _saveAppLedger();
+    }
+  }
+
+  Future<void> _saveAppLedger() async {
+    try {
+      final sp = await SharedPreferences.getInstance();
+      await sp.setString(
+        'app_ledger',
+        jsonEncode({'day': _appLedgerDay, 'apps': appToday}),
+      );
+    } catch (_) {}
+  }
+
   Future<void> _poll() async {
     try {
       final raw = await _ch.invokeMethod<String>('stats') ?? '';
@@ -1855,10 +1945,13 @@ class AppState extends ChangeNotifier {
           final fj = await _ch.invokeMethod<String>('flows') ?? '[]';
           final dj = await _ch.invokeMethod<String>('decisions') ?? '[]';
           final hj = await _ch.invokeMethod<String>('hosts') ?? '[]';
+          final aj = await _ch.invokeMethod<String>('appTraffic') ?? '[]';
           liveFlows = _decodeRows(fj);
           recentDecisions = _decodeRows(dj);
           hostBytes = _decodeRows(hj);
+          appBytes = _decodeRows(aj);
           _foldHosts();
+          _foldApps();
         } catch (_) {}
       }
       final active = await _ch.invokeMethod<bool>('vpnActive') ?? false;
@@ -1881,7 +1974,9 @@ class AppState extends ChangeNotifier {
         stats = null;
         liveFlows = const [];
         hostBytes = const [];
+        appBytes = const [];
         _lastHostBytes = {};
+        _lastAppBytes = {};
         _resetSpeed();
       }
     } catch (_) {}

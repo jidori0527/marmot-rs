@@ -52,6 +52,9 @@ static S_PATHS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::ne
 static S_FLOWS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_DECISIONS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_HOSTS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static S_APPS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static S_OWNERS_PENDING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static S_OWNERS_UPDATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static S_FOREGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static S_ERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static LOGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
@@ -89,6 +92,15 @@ fn reset_stats() {
     }
     if let Ok(mut g) = S_HOSTS_JSON.lock() {
         g.clear();
+    }
+    if let Ok(mut g) = S_APPS_JSON.lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = S_OWNERS_PENDING.lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = S_OWNERS_UPDATE.lock() {
+        *g = None;
     }
 }
 
@@ -527,6 +539,11 @@ fn run_tun(
         if stop.load(Ordering::Relaxed) {
             break;
         }
+        if let Ok(mut g) = S_OWNERS_UPDATE.lock() {
+            if let Some(text) = g.take() {
+                net.set_owners(&text);
+            }
+        }
         if fetch_job.is_none() {
             if let Ok(mut q) = fetch::QUEUE.lock() {
                 if !q.is_empty() {
@@ -744,6 +761,12 @@ fn run_tun(
             if let Ok(mut g) = S_HOSTS_JSON.lock() {
                 *g = net.hosts_json();
             }
+            if let Ok(mut g) = S_APPS_JSON.lock() {
+                *g = net.apps_json();
+            }
+            if let Ok(mut g) = S_OWNERS_PENDING.lock() {
+                *g = net.pending_owners();
+            }
         }
         {
             let st = conn.stats();
@@ -952,6 +975,42 @@ mod jni_api {
         match env.new_string(if s.is_empty() { "[]".to_string() } else { s }) {
             Ok(s) => s.into_raw(),
             Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeApps(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jstring {
+        let s = super::S_APPS_JSON.lock().map(|g| g.clone()).unwrap_or_default();
+        match env.new_string(if s.is_empty() { "[]".to_string() } else { s }) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeOwners(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jstring {
+        let s = super::S_OWNERS_PENDING.lock().map(|g| g.clone()).unwrap_or_default();
+        match env.new_string(s) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeSetOwners(
+        mut env: JNIEnv,
+        _class: JClass,
+        text: JString,
+    ) {
+        let t: String = env.get_string(&text).map(|s| s.into()).unwrap_or_default();
+        if let Ok(mut g) = super::S_OWNERS_UPDATE.lock() {
+            *g = Some(t);
         }
     }
 

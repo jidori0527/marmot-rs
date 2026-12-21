@@ -41,6 +41,15 @@ object RustTunnel {
     /** This session's bytes per host, heaviest first. */
     external fun nativeHosts(): String
 
+    /** This session's bytes per app, heaviest first. */
+    external fun nativeApps(): String
+
+    /** Pending flows that need an app owner: `local|remote` lines. */
+    external fun nativeOwners(): String
+
+    /** Answer owner lookups: `local|remote|label` lines (empty label = tried). */
+    external fun nativeSetOwners(text: String)
+
     /** The core's ring of recent log lines, one per line. */
     external fun nativeLogs(): String?
 

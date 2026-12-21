@@ -135,6 +135,15 @@ struct Flow {
     rx: u64,
     booked_tx: u64,
     booked_rx: u64,
+    /// The app that owns this flow, once Android's ConnectivityManager has
+    /// named its UID (empty until then); bytes are credited to the app ledger.
+    app: Option<String>,
+    /// An owner lookup was already attempted (a failed lookup is not retried
+    /// every round).
+    owner_tried: bool,
+    /// Bytes already credited to the app ledger for this flow.
+    app_tx: u64,
+    app_rx: u64,
     app_fin: bool,
     far_fin: bool,
 }
@@ -154,6 +163,7 @@ pub struct NetStack {
     flows: Vec<Flow>,
     decisions: VecDeque<Decision>,
     host_bytes: HashMap<String, (u64, u64)>,
+    app_bytes: HashMap<String, (u64, u64)>,
     route: RouteCfg,
     rules: RuleSet,
     /// The stack's own IPv4 address; flows get their local endpoint from it.
@@ -198,6 +208,7 @@ impl NetStack {
             flows: Vec::new(),
             decisions: VecDeque::new(),
             host_bytes: HashMap::new(),
+            app_bytes: HashMap::new(),
             route: RouteCfg::default(),
             rules: RuleSet::default(),
             local: ip,
@@ -326,6 +337,10 @@ impl NetStack {
                     rx: 0,
                     booked_tx: 0,
                     booked_rx: 0,
+                    app: None,
+                    owner_tried: false,
+                    app_tx: 0,
+                    app_rx: 0,
                     app_fin: false,
                     far_fin: false,
                 });
@@ -350,6 +365,7 @@ impl NetStack {
         let flows = &mut self.flows;
         let decisions = &mut self.decisions;
         let host_bytes = &mut self.host_bytes;
+        let app_bytes = &mut self.app_bytes;
         let mut dead: Vec<usize> = Vec::new();
         let mut directs = 0u64;
         let mut d_tx = 0u64;
@@ -540,6 +556,17 @@ impl NetStack {
                 e.1 += drx;
                 f.booked_tx = f.tx;
                 f.booked_rx = f.rx;
+                if let Some(app) = f.app.clone() {
+                    let atx = f.tx.saturating_sub(f.app_tx);
+                    let arx = f.rx.saturating_sub(f.app_rx);
+                    if atx != 0 || arx != 0 {
+                        let ae = app_bytes.entry(app).or_insert((0, 0));
+                        ae.0 += atx;
+                        ae.1 += arx;
+                        f.app_tx = f.tx;
+                        f.app_rx = f.rx;
+                    }
+                }
             }
         }
         for &i in dead.iter().rev() {
@@ -576,6 +603,8 @@ impl NetStack {
             let host = f.domain.as_deref().unwrap_or("");
             out.push_str("{\"host\":\"");
             out.push_str(&json_esc(host));
+            out.push_str("\",\"app\":\"");
+            out.push_str(&json_esc(f.app.as_deref().unwrap_or("")));
             out.push_str("\",\"proto\":\"tcp\",\"local\":\"");
             out.push_str(&format!("{}:{}", self.local, f.lport));
             out.push_str("\",\"remote\":\"");
@@ -608,6 +637,72 @@ impl NetStack {
             }
             out.push_str("{\"host\":\"");
             out.push_str(&json_esc(h));
+            out.push_str("\",\"tx\":");
+            out.push_str(&tx.to_string());
+            out.push_str(",\"rx\":");
+            out.push_str(&rx.to_string());
+            out.push('}');
+        }
+        out.push(']');
+        out
+    }
+
+    /// Live TCP flows whose app is not known yet: one `local|remote` line
+    /// each, for Android's ConnectivityManager owner lookup.
+    pub fn pending_owners(&self) -> String {
+        let mut out = String::new();
+        for f in &self.flows {
+            if f.app.is_some() || f.owner_tried || (f.tx == 0 && f.rx == 0) {
+                continue;
+            }
+            out.push_str(&format!("{}:{}|{}\n", self.local, f.lport, f.target));
+        }
+        out
+    }
+
+    /// Apply Android's owner answers (`local|remote|label` lines). An empty
+    /// label marks the lookup as tried so the flow is not asked about again.
+    pub fn set_owners(&mut self, text: &str) {
+        let local_addr = self.local;
+        let (flows, app_bytes) = (&mut self.flows, &mut self.app_bytes);
+        for line in text.lines() {
+            let mut it = line.splitn(3, '|');
+            let (Some(local), Some(remote), Some(label)) = (it.next(), it.next(), it.next()) else {
+                continue;
+            };
+            let Some(f) = flows
+                .iter_mut()
+                .find(|f| format!("{}:{}", local_addr, f.lport) == local && f.target == remote)
+            else {
+                continue;
+            };
+            f.owner_tried = true;
+            let label = label.trim();
+            if label.is_empty() || f.app.is_some() {
+                continue;
+            }
+            f.app = Some(label.to_string());
+            if f.tx > f.app_tx || f.rx > f.app_rx {
+                let e = app_bytes.entry(label.to_string()).or_insert((0, 0));
+                e.0 += f.tx - f.app_tx;
+                e.1 += f.rx - f.app_rx;
+                f.app_tx = f.tx;
+                f.app_rx = f.rx;
+            }
+        }
+    }
+
+    /// This session's bytes per app, heaviest first (JSON array, at most 8).
+    pub fn apps_json(&self) -> String {
+        let mut rows: Vec<(&String, &(u64, u64))> = self.app_bytes.iter().collect();
+        rows.sort_by(|a, b| ((b.1).0 + (b.1).1).cmp(&((a.1).0 + (a.1).1)));
+        let mut out = String::from("[");
+        for (i, (app, (tx, rx))) in rows.into_iter().take(8).enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"label\":\"");
+            out.push_str(&json_esc(app));
             out.push_str("\",\"tx\":");
             out.push_str(&tx.to_string());
             out.push_str(",\"rx\":");
@@ -814,5 +909,37 @@ mod tests {
         let out = net.poll(std::time::Instant::now(), &mut conn);
         assert_eq!(net.flows(), 0);
         assert_eq!(out.len(), 0);
+    }
+
+    #[test]
+    fn owner_lookup_credits_app_bytes_and_marks_tried() {
+        let mut net = NetStack::new([10, 9, 0, 2], None);
+        let mut conn = Conn::new(crate::stream::Config {
+            client: true,
+            ..Default::default()
+        });
+        net.input(&build_syn(40000, [1, 1, 1, 1], 443, 0x3000));
+        net.poll(std::time::Instant::now(), &mut conn);
+        assert_eq!(net.flows(), 1);
+        // A flow with bytes becomes a pending owner question.
+        net.flows[0].tx = 120;
+        net.flows[0].rx = 80;
+        let pending = net.pending_owners();
+        assert!(pending.contains("10.9.0.2:40000|1.1.1.1:443"), "{pending:?}");
+        assert_eq!(net.apps_json(), "[]");
+
+        // Android names the owner; all bytes so far move into the app ledger.
+        net.set_owners("10.9.0.2:40000|1.1.1.1:443|Chrome\n");
+        let apps = net.apps_json();
+        assert!(apps.contains("\"label\":\"Chrome\""), "{apps}");
+        assert!(apps.contains("\"tx\":120"), "{apps}");
+        assert!(apps.contains("\"rx\":80"), "{apps}");
+        assert_eq!(net.pending_owners(), "");
+
+        // A failed lookup (empty label) is remembered, not asked again.
+        net.flows[0].app = None;
+        net.flows[0].owner_tried = false;
+        net.set_owners("10.9.0.2:40000|1.1.1.1:443|\n");
+        assert!(net.pending_owners().is_empty());
     }
 }

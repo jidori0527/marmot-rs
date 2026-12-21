@@ -341,90 +341,12 @@ open class MainActivity : FlutterActivity() {
         }.start()
     }
 
-    /** Per-app bytes from the core's live flows, attributed by Android owner UID. */
-    private fun appTrafficJson(): String {
-        if (!YamabikoRustVpnService.isUp) {
-            appSeen.clear()
-            appTotals.clear()
-            appNames.clear()
-            return "[]"
-        }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "[]"
-        val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
-        val pm = packageManager
-        val rows = mutableListOf<JSONObject>()
-        val flows = try {
-            JSONArray(RustTunnel.nativeFlows())
-        } catch (_: Throwable) {
-            JSONArray()
-        }
-        for (i in 0 until flows.length()) {
-            val f = flows.optJSONObject(i) ?: continue
-            val local = f.optString("local")
-            val remote = f.optString("remote").ifEmpty { f.optString("target") }
-            if (local.isEmpty() || remote.isEmpty()) continue
-            val key = "$local|$remote"
-            val tx = f.optLong("tx")
-            val rx = f.optLong("rx")
-            val prev = appSeen[key]
-            val dtx = if (prev == null) tx else (tx - prev[0]).coerceAtLeast(0)
-            val drx = if (prev == null) rx else (rx - prev[1]).coerceAtLeast(0)
-            appSeen[key] = longArrayOf(tx, rx)
-            if (dtx == 0L && drx == 0L) continue
-            val uid = try {
-                val l = hostPort(local)
-                val r = hostPort(remote)
-                cm.getConnectionOwnerUid(
-                    6,
-                    InetSocketAddress(l.first, l.second),
-                    InetSocketAddress(r.first, r.second)
-                )
-            } catch (_: Throwable) {
-                -1
-            }
-            if (uid < 0) continue
-            val tot = appTotals.getOrPut(uid) { longArrayOf(0, 0) }
-            tot[0] += dtx
-            tot[1] += drx
-        }
-        for ((uid, tot) in appTotals) {
-            if (tot[0] + tot[1] <= 0) continue
-            val label = appNames.getOrPut(uid) {
-                try {
-                    val pkg = pm.getPackagesForUid(uid)?.firstOrNull()
-                    if (pkg == null) "" else {
-                        try {
-                            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-                        } catch (_: Throwable) {
-                            pkg
-                        }
-                    }
-                } catch (_: Throwable) {
-                    ""
-                }
-            }
-            val pkg = try {
-                pm.getPackagesForUid(uid)?.firstOrNull() ?: ""
-            } catch (_: Throwable) {
-                ""
-            }
-            rows.add(
-                JSONObject()
-                    .put("package", pkg)
-                    .put("label", label.ifEmpty { pkg })
-                    .put("tx", tot[0])
-                    .put("rx", tot[1])
-            )
-        }
-        rows.sortByDescending { it.optLong("tx") + it.optLong("rx") }
-        return JSONArray(rows.take(8)).toString()
-    }
-
-    private fun hostPort(s: String): Pair<String, Int> {
-        val i = s.lastIndexOf(':')
-        if (i <= 0) return Pair(s, 0)
-        val host = s.substring(0, i).trim('[', ']')
-        return Pair(host, s.substring(i + 1).toIntOrNull() ?: 0)
+    /** Per-app bytes from the Rust core's own ledger, attributed by the
+     *  VpnService owner loop (ConnectivityManager.getConnectionOwnerUid). */
+    private fun appTrafficJson(): String = try {
+        RustTunnel.nativeApps()
+    } catch (_: Throwable) {
+        "[]"
     }
 
     private fun startTunnel(
@@ -481,8 +403,5 @@ open class MainActivity : FlutterActivity() {
 
     companion object {
         private const val REQ_VPN = 7
-        private val appSeen = mutableMapOf<String, LongArray>()
-        private val appTotals = mutableMapOf<Int, LongArray>()
-        private val appNames = mutableMapOf<Int, String>()
     }
 }

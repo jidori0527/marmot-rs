@@ -631,13 +631,20 @@ class _SplitPageState extends State<SplitPage> {
                             child: Row(
                               children: [
                                 Expanded(
-                                  child: Text(
-                                    (f['host'] as String? ?? '').isNotEmpty
-                                        ? '${f['host']} · ${f['target']}'
-                                        : '${f['target']}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 12),
+                                  child: Builder(
+                                    builder: (context) {
+                                      final app = (f['app'] as String? ?? '').trim();
+                                      final host = f['host'] as String? ?? '';
+                                      final dest = host.isNotEmpty
+                                          ? '$host · ${f['target']}'
+                                          : '${f['target']}';
+                                      return Text(
+                                        app.isNotEmpty ? '$app · $dest' : dest,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 12),
+                                      );
+                                    },
                                   ),
                                 ),
                                 const SizedBox(width: 8),
