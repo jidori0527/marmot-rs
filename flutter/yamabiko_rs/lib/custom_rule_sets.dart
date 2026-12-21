@@ -24,7 +24,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'rule_set_convert.dart';
 
-export 'rule_set_convert.dart' show RuleFormat;
+export 'rule_set_convert.dart' show RuleFormat, RuleEntry, parseRuleSetEntries;
 
 class CustomRuleSet {
   final String url;
@@ -131,15 +131,6 @@ class CustomRuleSet {
   bool get isIp => behavior == 'ipcidr';
 }
 
-/// One entry inside a downloaded rule set, for the per-domain switch UI.
-class RuleEntry {
-  final String kind; // suffix | exact | keyword | cidr
-  final String value;
-  final String key; // canonical 'kind|value'
-
-  const RuleEntry({required this.kind, required this.value, required this.key});
-}
-
 /// A downloaded and converted rule set, as persisted for the cores.
 class CustomRuleSetFile {
   final String url;
@@ -195,6 +186,7 @@ class CustomRuleSetStore {
   DateTime? lastRefresh;
   bool busy = false;
   String lastError = '';
+  String _dir = '';
 
   CustomRuleSetStore({
     required this.format,
@@ -219,6 +211,9 @@ class CustomRuleSetStore {
   ];
 
   Future<void> load() async {
+    try {
+      _dir = await filesDir();
+    } catch (_) {}
     final sp = await SharedPreferences.getInstance();
     try {
       sets = (jsonDecode(sp.getString('customRuleSets') ?? '[]') as List)
@@ -267,15 +262,39 @@ class CustomRuleSetStore {
 
   Future<void> persist() => _save();
 
-  /// The entries currently in a set's converted file, in display order.
+  /// Every usable entry of a set, read from the original download (`.raw`)
+  /// so a turned-off entry stays in the list and can be turned back on.
   List<RuleEntry> entriesOf(int index) {
     if (index < 0 || index >= sets.length) return const [];
     final set = sets[index];
+    String rawPath = '';
+    if (_dir.isNotEmpty) {
+      rawPath = '$_dir/custom_rule_sets/${_hash(set.url)}.raw';
+    } else {
+      final matches = files.where((x) => x.url == set.url).toList();
+      if (matches.isNotEmpty && matches.first.path.isNotEmpty) {
+        final path = matches.first.path;
+        rawPath = path.endsWith('.txt') || path.endsWith('.list')
+            ? '${path.substring(0, path.lastIndexOf('.'))}.raw'
+            : '';
+      }
+    }
+    final rawFile = rawPath.isEmpty ? null : File(rawPath);
+    if (rawFile != null && rawFile.existsSync()) {
+      try {
+        return parseRuleSetEntries(
+          rawFile.readAsStringSync(),
+          behavior: set.behavior,
+        );
+      } catch (_) {}
+    }
+    // Old installs may have no .raw: fall back to the converted file.
+    if (_dir.isEmpty && files.isEmpty) return const [];
     final matches = files.where((x) => x.url == set.url).toList();
     if (matches.isEmpty) return const [];
-    final f = matches.first;
-    if (f.path.isEmpty) return const [];
-    final file = File(f.path);
+    final path = matches.first.path;
+    if (path.isEmpty) return const [];
+    final file = File(path);
     if (!file.existsSync()) return const [];
     final out = <RuleEntry>[];
     List<String> rawLines;
@@ -332,6 +351,7 @@ class CustomRuleSetStore {
     sets[index] = set.copyWith(disabled: next);
     final dir = await filesDir();
     if (dir.isEmpty) return;
+    _dir = dir;
     final folder = '$dir/custom_rule_sets';
     final ext = format == RuleFormat.wire ? 'txt' : 'list';
     final base = '$folder/${_hash(set.url)}';
@@ -434,6 +454,7 @@ class CustomRuleSetStore {
         lastError = '取不到应用目录';
         return lastError;
       }
+      _dir = dir;
       final folder = '$dir/custom_rule_sets';
       Directory(folder).createSync(recursive: true);
       final next = <CustomRuleSetFile>[];
