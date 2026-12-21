@@ -466,13 +466,10 @@ fn run_tun(
                 }
             }
         }
-        let fg = S_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed);
         let wait_ms = if net.flows() > 0 || fetch_job.is_some() {
             10
-        } else if fg {
-            250
         } else {
-            1000
+            250
         };
         let mut fds: Vec<libc::pollfd> = Vec::with_capacity(1 + tunnel.path_count());
         fds.push(libc::pollfd {
@@ -498,7 +495,7 @@ fn run_tun(
             let mut tun_gone = false;
             let mut batch = 0usize;
             let mut read_more = true;
-            while read_more && batch < 64 {
+            while read_more && batch < 128 {
                 let n = unsafe {
                     libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
                 };

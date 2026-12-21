@@ -64,6 +64,127 @@ pub fn ginv(a: u8) -> u8 {
     g.exp[255 - g.log[a as usize] as usize]
 }
 
+/// The same tables split into low/high nibble lookups (32 bytes per
+/// coefficient): 16 bytes of c×0..15 and 16 of c×(0..15<<4). One 16-byte
+/// SIMD lookup gives a whole block's product without branches.
+fn nibble_tables() -> &'static [u8] {
+    static T: OnceLock<Vec<u8>> = OnceLock::new();
+    T.get_or_init(|| {
+        let mut t = vec![0u8; 256 * 32];
+        for c in 1..=255u16 {
+            for x in 0..16u16 {
+                t[(c as usize) * 32 + x as usize] = gmul(c as u8, x as u8);
+                t[(c as usize) * 32 + 16 + x as usize] =
+                    gmul(c as u8, (x as u8) << 4);
+            }
+        }
+        t
+    })
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn add_mul_neon(dst: *mut u8, src: *const u8, n: usize, c: u8) {
+    use core::arch::aarch64::*;
+    let t = nibble_tables();
+    let tp = t.as_ptr().add((c as usize) * 32);
+    let lo_t = vld1q_u8(tp);
+    let hi_t = vld1q_u8(tp.add(16));
+    let mask = vdupq_n_u8(0x0f);
+    let mut i = 0usize;
+    while i + 16 <= n {
+        let d = vld1q_u8(dst.add(i));
+        let s = vld1q_u8(src.add(i));
+        let lo = vqtbl1q_u8(lo_t, vandq_u8(s, mask));
+        let hi = vqtbl1q_u8(hi_t, vshrq_n_u8::<4>(s));
+        vst1q_u8(dst.add(i), veorq_u8(d, veorq_u8(lo, hi)));
+        i += 16;
+    }
+    while i < n {
+        *dst.add(i) ^= gmul(*src.add(i), c);
+        i += 1;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn scale_neon(v: *mut u8, n: usize, c: u8) {
+    use core::arch::aarch64::*;
+    let t = nibble_tables();
+    let tp = t.as_ptr().add((c as usize) * 32);
+    let lo_t = vld1q_u8(tp);
+    let hi_t = vld1q_u8(tp.add(16));
+    let mask = vdupq_n_u8(0x0f);
+    let mut i = 0usize;
+    while i + 16 <= n {
+        let s = vld1q_u8(v.add(i));
+        let lo = vqtbl1q_u8(lo_t, vandq_u8(s, mask));
+        let hi = vqtbl1q_u8(hi_t, vshrq_n_u8::<4>(s));
+        vst1q_u8(v.add(i), veorq_u8(lo, hi));
+        i += 16;
+    }
+    while i < n {
+        *v.add(i) = gmul(*v.add(i), c);
+        i += 1;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+#[inline]
+unsafe fn add_mul_ssse3(dst: *mut u8, src: *const u8, n: usize, c: u8) {
+    use core::arch::x86_64::*;
+    let t = nibble_tables();
+    let tp = t.as_ptr().add((c as usize) * 32);
+    let lo_t = _mm_loadu_si128(tp as *const __m128i);
+    let hi_t = _mm_loadu_si128(tp.add(16) as *const __m128i);
+    let mask = _mm_set1_epi8(0x0f);
+    let mut i = 0usize;
+    while i + 16 <= n {
+        let d = _mm_loadu_si128(dst.add(i) as *const __m128i);
+        let s = _mm_loadu_si128(src.add(i) as *const __m128i);
+        let lo = _mm_shuffle_epi8(lo_t, _mm_and_si128(s, mask));
+        let hi = _mm_shuffle_epi8(
+            hi_t,
+            _mm_and_si128(_mm_srli_epi16(s, 4), mask),
+        );
+        let r = _mm_xor_si128(d, _mm_xor_si128(lo, hi));
+        _mm_storeu_si128(dst.add(i) as *mut __m128i, r);
+        i += 16;
+    }
+    while i < n {
+        *dst.add(i) ^= gmul(*src.add(i), c);
+        i += 1;
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "ssse3")]
+#[inline]
+unsafe fn scale_ssse3(v: *mut u8, n: usize, c: u8) {
+    use core::arch::x86_64::*;
+    let t = nibble_tables();
+    let tp = t.as_ptr().add((c as usize) * 32);
+    let lo_t = _mm_loadu_si128(tp as *const __m128i);
+    let hi_t = _mm_loadu_si128(tp.add(16) as *const __m128i);
+    let mask = _mm_set1_epi8(0x0f);
+    let mut i = 0usize;
+    while i + 16 <= n {
+        let s = _mm_loadu_si128(v.add(i) as *const __m128i);
+        let lo = _mm_shuffle_epi8(lo_t, _mm_and_si128(s, mask));
+        let hi = _mm_shuffle_epi8(
+            hi_t,
+            _mm_and_si128(_mm_srli_epi16(s, 4), mask),
+        );
+        _mm_storeu_si128(v.add(i) as *mut __m128i, _mm_xor_si128(lo, hi));
+        i += 16;
+    }
+    while i < n {
+        *v.add(i) = gmul(*v.add(i), c);
+        i += 1;
+    }
+}
+
 pub fn add_mul(dst: &mut [u8], src: &[u8], c: u8) {
     if c == 0 {
         return;
@@ -75,9 +196,24 @@ pub fn add_mul(dst: &mut [u8], src: &[u8], c: u8) {
         }
         return;
     }
-    let table = &mul_tables()[(c as usize) << 8..((c as usize) << 8) + 256];
-    for i in 0..n {
-        dst[i] ^= table[src[i] as usize];
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        add_mul_neon(dst.as_mut_ptr(), src.as_ptr(), n, c);
+        return;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("ssse3") {
+            unsafe {
+                add_mul_ssse3(dst.as_mut_ptr(), src.as_ptr(), n, c);
+            }
+            return;
+        }
+        let table = &mul_tables()[(c as usize) << 8..((c as usize) << 8) + 256];
+        for i in 0..n {
+            dst[i] ^= table[src[i] as usize];
+        }
     }
 }
 
@@ -91,9 +227,24 @@ pub fn scale(v: &mut [u8], c: u8) {
         }
         return;
     }
-    let table = &mul_tables()[(c as usize) << 8..((c as usize) << 8) + 256];
-    for x in v.iter_mut() {
-        *x = table[*x as usize];
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        scale_neon(v.as_mut_ptr(), v.len(), c);
+        return;
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("ssse3") {
+            unsafe {
+                scale_ssse3(v.as_mut_ptr(), v.len(), c);
+            }
+            return;
+        }
+        let table = &mul_tables()[(c as usize) << 8..((c as usize) << 8) + 256];
+        for x in v.iter_mut() {
+            *x = table[*x as usize];
+        }
     }
 }
 
@@ -322,6 +473,34 @@ mod tests {
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{:02x}", x)).collect()
+    }
+
+    #[test]
+    fn simd_mul_matches_gmul_for_all_tails() {
+        let mut seed: u32 = 7;
+        for c in [2u8, 3, 17, 128, 255] {
+            for n in 0..130usize {
+                let mut src = Vec::with_capacity(n);
+                let mut dst = Vec::with_capacity(n);
+                for _ in 0..n {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    src.push((seed >> 24) as u8);
+                    dst.push((seed >> 16) as u8);
+                }
+                let want_dst: Vec<u8> = dst
+                    .iter()
+                    .zip(&src)
+                    .map(|(&d, &s)| d ^ gmul(s, c))
+                    .collect();
+                add_mul(&mut dst, &src, c);
+                assert_eq!(dst, want_dst, "add_mul c={c} n={n}");
+                let want_scale: Vec<u8> =
+                    src.iter().map(|&s| gmul(s, c)).collect();
+                let mut scaled = src.clone();
+                scale(&mut scaled, c);
+                assert_eq!(scaled, want_scale, "scale c={c} n={n}");
+            }
+        }
     }
 
     #[test]
