@@ -46,6 +46,13 @@
                 android:value="true" />
         </service>
         <activity
+            android:name=".TileStopActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.tile"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity
             android:name=".TileActionActivity"
             android:exported="false"
             android:excludeFromRecents="true"
