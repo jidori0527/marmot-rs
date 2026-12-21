@@ -51,7 +51,7 @@
 |---|---|---|
 | 规则模式 / 全局模式出站 | ⚠️ | v0.2.4 起规则模式 = 家乡国家（`route.domestic`，默认 cn）登记网段直连：`countries.rs`（上游 300.04 的登记表：239 国 / 180,509 条网段，二分查找）+ `direct.rs` 本机直拨 `TcpStream`，`netstack` 按流选流/直拨；全局模式 = 全部走隧道。IPv6 只分 拦截 / 经隧道（`route.ipv6`）。切换自动重连。显式域名/网段规则按后缀/精确/关键词/CIDR 在规则与全局模式都优先判定（v0.2.5）；v0.4.15 分流页有诊断用 DoH 解析（A/AAAA，NextDNS 优先），完整 DNS desk / names.probe 未做 |
 | 域名规则（后缀/精确/关键词 → 直连/隧道/拦截） | ✅ | v0.2.5：规则卡可增删改（`NameRule`，保存 JSON）；核心 `rules::RuleSet` 以 HashMap 精确/后缀 + 关键词 + IPv4 CIDR 匹配；首包嗅探 TLS SNI / HTTP Host / DNS-over-TCP（无名字 600 ms 超时或非名字端口直接按地址判定），规则优先于家乡国家网段，命中 → 直连/流层/`sock.abort()` 拦截；改动已连接时自动重连 |
-| 通道路由（通道→节点）、新建/删除通道 | ✅ | v0.8.0：分流页新建通道 → 选节点；规则走向可选通道；Rust 每个通道独立 Tunnel/Conn，NetStack 按 lane 分流 TCP；已实测 ipwho.is → HK 出口 203.0.113.10 |
+| 通道路由（通道→节点）、新建/删除通道 | ✅ | v0.8.0：分流页新建通道 → 选节点；规则走向可选通道；Rust 每个通道独立 Tunnel/Conn，NetStack 按 lane 分流 TCP；已验证定向到指定通道后出口按该通道生效（节点名与出口地址不写入文档） |
 | 规则包（10 个列表）与更新、国内网段 | ✅ | v0.4.9 起自定义规则集（`custom_rule_sets.dart`）支持按 URL 自动拉取并作为 `@file` 注入；内置 10 列表仍按 manifest 日更，v0.9.0 记为完成 |
 | 最近判定 | ✅ | v0.3.0：核心 `decisions_json` 环形缓冲 64 条，分流页卡片显示域名/地址/路由/时间 |
 | 域名查询（查这个域名走哪条路） | ✅ | v0.2.5：分流页「域名查询」输入框 → JNI `nativeTryName`（手动规则 + 规则包）返回 direct/proxy/block；未命中提示按地址/家乡国家网段判定 |
