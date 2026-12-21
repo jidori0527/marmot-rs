@@ -511,7 +511,7 @@ class NameRule {
     final k = (raw['kind'] as String?) ?? '';
     final v = (raw['verdict'] as String?) ?? '';
     final value = ((raw['value'] as String?) ?? '').trim();
-    if (!kinds.contains(k) || !rawVerdicts.contains(v) || value.isEmpty) {
+    if (!kinds.contains(k) || v.isEmpty || value.isEmpty) {
       return null;
     }
     return NameRule(kind: k, value: value, verdict: v);
@@ -580,6 +580,9 @@ class AppState extends ChangeNotifier {
   String ipv6Mode = 'block';
   // 域名规则 / IP-CIDR 规则: checked before the home-country set.
   List<NameRule> nameRules = [];
+  // 通道 (lanes): lane name -> node id. A rule whose verdict is a lane name
+  // sends its TCP flows through that node's own tunnel session.
+  Map<String, String> lanes = {};
   // ---- 分流: 自定义规则集 (Bettbox-style URL rule sets) ----
   late final CustomRuleSetStore customSets = CustomRuleSetStore(
     format: RuleFormat.wire,
@@ -897,6 +900,16 @@ class AppState extends ChangeNotifier {
       }
     } catch (_) {}
     nameRules = [];
+    lanes = {};
+    final rawLanes = sp.getString('lanes');
+    if (rawLanes != null && rawLanes.isNotEmpty) {
+      try {
+        final m = jsonDecode(rawLanes);
+        if (m is Map) {
+          lanes = {for (final e in m.entries) '${e.key}': '${e.value}'};
+        }
+      } catch (_) {}
+    }
     final rawRules = sp.getString('name_rules');
     if (rawRules != null && rawRules.isNotEmpty) {
       try {
@@ -1230,6 +1243,42 @@ class AppState extends ChangeNotifier {
   }
 
   /// Replace the 域名规则 list, persist it and reconnect if connected.
+  /// Lane config passed to the Rust core: lane\x1fserver\x1fpassword\x1fsni\x1fpaths.
+  String get lanesWire {
+    final b = StringBuffer();
+    for (final e in lanes.entries) {
+      NodeConfig? n;
+      for (final x in nodes) {
+        if (x.id == e.value) {
+          n = x;
+          break;
+        }
+      }
+      if (n == null || n.server.isEmpty || n.password.isEmpty) continue;
+      b.writeln(
+        '${e.key}\u001f${n.server}\u001f${n.password}\u001f${n.sni}\u001f${effectivePaths(n)}',
+      );
+    }
+    return b.toString();
+  }
+
+  Future<void> setLane(String name, String nodeId) async {
+    lanes = {...lanes, name.trim(): nodeId};
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('lanes', jsonEncode(lanes));
+    notifyListeners();
+    if (isConnected) await restart();
+  }
+
+  Future<void> removeLane(String name) async {
+    if (!lanes.containsKey(name)) return;
+    lanes = {...lanes}..remove(name);
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('lanes', jsonEncode(lanes));
+    notifyListeners();
+    if (isConnected) await restart();
+  }
+
   Future<void> setNameRules(List<NameRule> rules) async {
     nameRules = List<NameRule>.from(rules);
     notifyListeners();
@@ -1290,6 +1339,7 @@ class AppState extends ChangeNotifier {
         'split': split == SplitMode.global ? 'global' : 'rule',
         'paths': effectivePaths(node),
         'rules': rulesWire,
+        'lanes': lanesWire,
       });
       if (ok == true) {
         var up = false;
@@ -1777,6 +1827,7 @@ class AppState extends ChangeNotifier {
         'split': split == SplitMode.global ? 'global' : 'rule',
         'paths': effectivePaths(node),
         'rules': rulesWire,
+        'lanes': lanesWire,
       });
       if (ok == true) {
         // startVpn only starts the service; wait for the core's handshake.

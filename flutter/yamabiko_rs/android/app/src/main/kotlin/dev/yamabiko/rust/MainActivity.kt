@@ -38,6 +38,7 @@ open class MainActivity : FlutterActivity() {
     private var pendingDomestic = "cn"
     private var pendingPaths = 1
     private var pendingRules = ""
+    private var pendingLanes = ""
     private var updateDownloadId = -1L
     private var updateReceiver: BroadcastReceiver? = null
 
@@ -153,6 +154,7 @@ open class MainActivity : FlutterActivity() {
                         val domestic = call.argument<String>("domestic") ?: "cn"
                         val paths = call.argument<Number>("paths")?.toInt() ?: 1
                         val rules = call.argument<String>("rules") ?: ""
+                        val lanes = call.argument<String>("lanes") ?: ""
                         if (server.isEmpty() || password.isEmpty()) {
                             result.error("config", "server and password are required", null)
                             return@setMethodCallHandler
@@ -170,10 +172,11 @@ open class MainActivity : FlutterActivity() {
                             pendingDomestic = domestic
                             pendingPaths = paths
                             pendingRules = rules
+                            pendingLanes = lanes
                             startActivityForResult(prepare, REQ_VPN)
                         } else {
                             result.success(
-                                startTunnel(server, password, sni, perAppMode, perApp, split, tunAddr, domestic, paths, rules)
+                                startTunnel(server, password, sni, perAppMode, perApp, split, tunAddr, domestic, paths, rules, lanes)
                             )
                         }
                     }
@@ -188,6 +191,7 @@ open class MainActivity : FlutterActivity() {
                         val domestic = call.argument<String>("domestic") ?: "cn"
                         val paths = call.argument<Number>("paths")?.toInt() ?: 1
                         val rules = call.argument<String>("rules") ?: ""
+                        val lanes = call.argument<String>("lanes") ?: ""
                         if (server.isEmpty() || password.isEmpty()) {
                             result.error("config", "server and password are required", null)
                             return@setMethodCallHandler
@@ -195,7 +199,7 @@ open class MainActivity : FlutterActivity() {
                         result.success(
                             startTunnel(
                                 server, password, sni, perAppMode, perApp, split, tunAddr,
-                                domestic, paths, rules, YamabikoRustVpnService.ACTION_SWITCH
+                                domestic, paths, rules, lanes, YamabikoRustVpnService.ACTION_SWITCH
                             )
                         )
                     }
@@ -382,6 +386,7 @@ open class MainActivity : FlutterActivity() {
         domestic: String = "cn",
         paths: Int = 1,
         rules: String = "",
+        lanes: String = "",
         action: String? = null
     ): Boolean {
         return try {
@@ -398,6 +403,7 @@ open class MainActivity : FlutterActivity() {
                     putExtra("domestic", domestic)
                     putExtra("paths", paths.coerceIn(1, 8))
                     putExtra("rules", rules)
+                    putExtra("lanes", lanes)
                 }
             )
             true
@@ -416,7 +422,8 @@ open class MainActivity : FlutterActivity() {
                 r?.success(
                     startTunnel(
                         pendingServer, pendingPassword, pendingSni, pendingPerAppMode, pendingPerApp,
-                        pendingSplit, pendingTunAddr, pendingDomestic, pendingPaths, pendingRules
+                        pendingSplit, pendingTunAddr, pendingDomestic, pendingPaths, pendingRules,
+                        pendingLanes
                     )
                 )
             } else {

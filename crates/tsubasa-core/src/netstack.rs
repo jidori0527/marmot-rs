@@ -124,6 +124,8 @@ struct UdpFlow {
 
 struct Flow {
     handle: SocketHandle,
+    /// Which lane's tunnel carries this flow (0 = the default lane).
+    lane: u8,
     /// The tsubasa stream (0 until opened).
     stream: u64,
     /// Split route: dialled outside the tunnel when Some.
@@ -177,6 +179,8 @@ pub struct NetStack {
     host_bytes: HashMap<String, (u64, u64)>,
     app_bytes: HashMap<String, (u64, u64)>,
     udp_flows: HashMap<String, UdpFlow>,
+    /// Number of tunnel connections (default lane + configured lanes).
+    lanes: usize,
     route: RouteCfg,
     rules: RuleSet,
     /// The stack's own IPv4 address; flows get their local endpoint from it.
@@ -223,6 +227,7 @@ impl NetStack {
             host_bytes: HashMap::new(),
             app_bytes: HashMap::new(),
             udp_flows: HashMap::new(),
+            lanes: 1,
             route: RouteCfg::default(),
             rules: RuleSet::default(),
             local: ip,
@@ -237,6 +242,11 @@ impl NetStack {
     /// The split-route settings for flows opened from now on.
     pub fn set_route(&mut self, r: RouteCfg) {
         self.route = r;
+    }
+
+    /// The number of tunnel lanes the caller has connections for.
+    pub fn set_lanes(&mut self, n: usize) {
+        self.lanes = n.max(1);
     }
 
     /// The domain / IP-CIDR rules checked before the home-country set.
@@ -340,6 +350,7 @@ impl NetStack {
                 }
                 self.flows.push(Flow {
                     handle,
+                    lane: 0,
                     stream: 0,
                     direct: None,
                     decided: false,
@@ -369,7 +380,7 @@ impl NetStack {
     }
 
     /// Run the stack and the stream relay. Returns IPv4 packets for the TUN.
-    pub fn poll(&mut self, now: StdInstant, conn: &mut Conn) -> Vec<Vec<u8>> {
+    pub fn poll(&mut self, now: StdInstant, conns: &mut [Conn]) -> Vec<Vec<u8>> {
         let ts = SmolInstant::from_millis(now.duration_since(self.t0).as_millis() as i64);
         for _ in 0..8 {
             if self.iface.poll(ts, &mut self.dev, &mut self.sockets)
@@ -402,7 +413,7 @@ impl NetStack {
             }
             if !f.decided && f.stream == 0 && f.direct.is_none() && st != TcpState::Listen && st != TcpState::Closed
             {
-                if conn.is_closed() {
+                if conns[f.lane as usize].is_closed() {
                     sock.abort();
                     f.decided = true;
                 } else {
@@ -437,7 +448,13 @@ impl NetStack {
                                 "direct"
                             }
                             Some(Action::Tunnel) => {
-                                f.stream = conn.open(&f.target);
+                                f.stream = conns[f.lane as usize].open(&f.target);
+                                "tunnel"
+                            }
+                            Some(Action::Lane(lane)) => {
+                                let lane = (lane as usize).min(self.lanes - 1) as u8;
+                                f.lane = lane;
+                                f.stream = conns[lane as usize].open(&f.target);
                                 "tunnel"
                             }
                             None => {
@@ -454,7 +471,7 @@ impl NetStack {
                                     directs += 1;
                                     "direct"
                                 } else {
-                                    f.stream = conn.open(&f.target);
+                                    f.stream = conns[f.lane as usize].open(&f.target);
                                     "tunnel"
                                 }
                             }
@@ -471,7 +488,7 @@ impl NetStack {
                     }
                 }
             }
-            if conn.is_closed() {
+            if conns[f.lane as usize].is_closed() {
                 sock.abort();
             }
             if let Some(d) = f.direct.as_mut() {
@@ -493,7 +510,7 @@ impl NetStack {
                     }
                 }
             } else if f.stream != 0 && !f.to_conn.is_empty() {
-                let n = conn.write(f.stream, &f.to_conn, false);
+                let n = conns[f.lane as usize].write(f.stream, &f.to_conn, false);
                 f.to_conn.drain(..n);
                 f.tx += n as u64;
             }
@@ -507,7 +524,7 @@ impl NetStack {
                 )
             {
                 if f.stream != 0 {
-                    conn.write_close(f.stream);
+                    conns[f.lane as usize].write_close(f.stream);
                 }
                 if let Some(d) = f.direct.as_mut() {
                     d.to_net = None;
@@ -533,12 +550,12 @@ impl NetStack {
                 f.rx_closed
             } else {
                 if f.stream != 0 {
-                    while let Some(d) = conn.read(f.stream) {
+                    while let Some(d) = conns[f.lane as usize].read(f.stream) {
                         f.rx += d.len() as u64;
                         f.to_app.extend_from_slice(&d);
                     }
                 }
-                f.stream != 0 && conn.stream_finished(f.stream)
+                f.stream != 0 && conns[f.lane as usize].stream_finished(f.stream)
             };
             if !f.to_app.is_empty() && sock.can_send() {
                 if let Ok(n) = sock.send_slice(&f.to_app) {
@@ -555,8 +572,8 @@ impl NetStack {
                 f.far_fin = true;
             }
             if st == TcpState::Closed {
-                if f.stream != 0 && !conn.is_closed() {
-                    conn.close_stream(f.stream);
+                if f.stream != 0 && !conns[f.lane as usize].is_closed() {
+                    conns[f.lane as usize].close_stream(f.stream);
                 }
                 f.direct = None;
                 dead.push(i);
@@ -632,7 +649,9 @@ impl NetStack {
             out.push_str(&json_esc(&f.target));
             out.push_str("\",\"route\":\"");
             out.push_str(route);
-            out.push_str("\",\"tx\":");
+            out.push_str("\",\"lane\":");
+            out.push_str(&f.lane.to_string());
+            out.push_str(",\"tx\":");
             out.push_str(&f.tx.to_string());
             out.push_str(",\"rx\":");
             out.push_str(&f.rx.to_string());
@@ -985,7 +1004,7 @@ mod tests {
             ..Default::default()
         });
         net.input(&build_syn(40000, [1, 1, 1, 1], 80, 0x1000));
-        let out = net.poll(std::time::Instant::now(), &mut conn);
+        let out = net.poll(std::time::Instant::now(), std::slice::from_mut(&mut conn));
         assert_eq!(net.flows(), 1);
         assert_eq!(out.len(), 1, "one SYN-ACK");
         let pkt = &out[0];
@@ -1013,7 +1032,7 @@ mod tests {
             0x26, 0x06, 0x47, 0x00, 0x47, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11,
         ];
         assert!(net.input(&build_syn6(40001, dst, 443, 0x2000)));
-        let out = net.poll(std::time::Instant::now(), &mut conn);
+        let out = net.poll(std::time::Instant::now(), std::slice::from_mut(&mut conn));
         assert_eq!(net.flows(), 1);
         assert_eq!(net.six_flows(), 1);
         assert_eq!(out.len(), 1, "one SYN-ACK");
@@ -1043,7 +1062,7 @@ mod tests {
             0x26, 0x06, 0x47, 0x00, 0x47, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0x11, 0x11,
         ];
         assert!(!net.input(&build_syn6(40001, dst, 443, 0x2000)));
-        let out = net.poll(std::time::Instant::now(), &mut conn);
+        let out = net.poll(std::time::Instant::now(), std::slice::from_mut(&mut conn));
         assert_eq!(net.flows(), 0);
         assert_eq!(out.len(), 0);
     }
@@ -1056,7 +1075,7 @@ mod tests {
             ..Default::default()
         });
         net.input(&build_syn(40000, [1, 1, 1, 1], 443, 0x3000));
-        net.poll(std::time::Instant::now(), &mut conn);
+        net.poll(std::time::Instant::now(), std::slice::from_mut(&mut conn));
         assert_eq!(net.flows(), 1);
         // A flow with bytes becomes a pending owner question.
         net.flows[0].tx = 120;

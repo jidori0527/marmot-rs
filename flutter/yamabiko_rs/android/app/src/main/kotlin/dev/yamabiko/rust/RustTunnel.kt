@@ -17,7 +17,8 @@ object RustTunnel {
         domestic: String,
         paths: Int,
         rules: String,
-        fallback: String
+        fallback: String,
+        lanes: String
     ): Long
 
     external fun nativeProbe(server: String, password: String, sni: String): Int

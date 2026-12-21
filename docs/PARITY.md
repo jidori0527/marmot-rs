@@ -1,4 +1,4 @@
-# 功能对照：trial 2.9.26 → yamabiko-rs 0.7.0
+# 功能对照：trial 2.9.26 → yamabiko-rs 0.8.0
 
 对照基准是 trial（`mobile/trial`，Flutter + Go 内核）的页面与设置项。状态：
 
@@ -44,7 +44,7 @@
 |---|---|---|
 | 规则模式 / 全局模式出站 | ⚠️ | v0.2.4 起规则模式 = 家乡国家（`route.domestic`，默认 cn）登记网段直连：`countries.rs`（上游 300.04 的登记表：239 国 / 180,509 条网段，二分查找）+ `direct.rs` 本机直拨 `TcpStream`，`netstack` 按流选流/直拨；全局模式 = 全部走隧道。IPv6 只分 拦截 / 经隧道（`route.ipv6`）。切换自动重连。显式域名/网段规则按后缀/精确/关键词/CIDR 在规则与全局模式都优先判定（v0.2.5）；v0.4.15 分流页有诊断用 DoH 解析（A/AAAA，NextDNS 优先），完整 DNS desk / names.probe 未做 |
 | 域名规则（后缀/精确/关键词 → 直连/隧道/拦截） | ✅ | v0.2.5：规则卡可增删改（`NameRule`，保存 JSON）；核心 `rules::RuleSet` 以 HashMap 精确/后缀 + 关键词 + IPv4 CIDR 匹配；首包嗅探 TLS SNI / HTTP Host / DNS-over-TCP（无名字 600 ms 超时或非名字端口直接按地址判定），规则优先于家乡国家网段，命中 → 直连/流层/`sock.abort()` 拦截；改动已连接时自动重连 |
-| 通道路由（通道→节点）、新建/删除通道 | ❌ | |
+| 通道路由（通道→节点）、新建/删除通道 | ✅ | v0.8.0：分流页新建通道 → 选节点；规则走向可选通道；Rust 每个通道独立 Tunnel/Conn，NetStack 按 lane 分流 TCP；已实测 ipwho.is → HK 出口 203.0.113.10 |
 | 规则包（10 个列表）与更新、国内网段 | ✅ | v0.2.5：分流页「规则包」手动更新从 `dl.1122275.xyz/rules/manifest.json` 拉 10 份 YAML 列表（gFW/greatfire/proxy/direct/apple/icloud/private/reject/tld-not-cn/google 等，约 357,745 条），解析为精确/后缀规则写到 app `files/rules_pack.txt`，通过 `@path` 由 JNI 读取（不占 MethodChannel），实测 352,694 条去重后解析 94 ms；国家登记表内置不变。按地址自动拉取未做 |
 | 最近判定 | ✅ | v0.3.0：核心 `decisions_json` 环形缓冲 64 条，分流页卡片显示域名/地址/路由/时间 |
 | 域名查询（查这个域名走哪条路） | ✅ | v0.2.5：分流页「域名查询」输入框 → JNI `nativeTryName`（手动规则 + 规则包）返回 direct/proxy/block；未命中提示按地址/家乡国家网段判定 |
@@ -68,7 +68,7 @@
 | 功能 | 状态 | 备注 |
 |---|---|---|
 | 外观与主题（自动/浅色/深色、7 调色板横排） | ✅ | |
-| 分流规则入口 | ✅ | 设置 → 分流 → `split_page.dart`：出站模式、家乡国家（239 国 + 不设 + 中/代码搜索）、IPv6（拦截 / 经隧道）、规则包（10 列表更新）、域名规则（手动，4 种类型）、域名查询、直连统计；通道未做 |
+| 分流规则入口 | ✅ | 设置 → 分流 → `split_page.dart`：出站模式、家乡国家（239 国 + 不设 + 中/代码搜索）、IPv6（拦截 / 经隧道）、规则包（10 列表更新）、域名规则（手动，4 种类型）、域名查询、直连统计；通道 v0.8.0 已接入（多节点独立 session；规则 verdict 写通道名；仅 TCP 流走通道） |
 | 分应用代理入口 | ✅ | |
 | 流量 · IP 归属查询（ipwho.is HTTPS） | ✅ | v0.2.5：`ip_lookup_page.dart`，输入 IP 或留空查当前出口，经 ipwho.is（HTTPS）返回国家/省市/ISP/组织/AS；v0.4.13 从明文 ip-api.com 切换，避免 Android 9+ 明文限制 |
 | 运行诊断 · 诊断日志（核心环形日志、刷新、等宽可选文本） | ✅ | Rust 侧 400 行环形缓冲，JNI `nativeLogs` |
@@ -100,7 +100,7 @@
 - **IP 归属查询**：设置 → 流量·IP 归属查询（`ip_lookup_page.dart`，v0.4.13 起 ipwho.is HTTPS，留空查当前出口）。
 - **协议级延迟探测**：`tsubasa-core/src/probe.rs::look_rtt`（Chrome QUIC-look 握手，1.8 s 超时）；JNI `nativeProbe`；代理页标题栏测速按钮并行探测全部节点，每行显示 ms / 超时。
 - **验证（MuMu，v0.2.5）**：`cargo test` 27 通过（tsubasa-core 25 + yamabiko-android 2）；规则包日志 352,694 条 / 解析 94 ms；手工规则 example.com 精确=直连时 `direct=1 sfx=0` 且 example.com 载入；`www.apple.com`（规则包 direct 后缀）载入且 direct=1；paths=4 仪表盘 4/4 活跃；域名查询 `www.apple.com → 直连（命中规则）`；流量账本今日有累计；IP 查询显示出口归属；延迟探测显示 240 ms / 465 ms。
-- **仍未做**：通道（lanes）、DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、TCP/TLS 通用回退（当前为自有 relay 方案）。
+- **仍未做**：DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、TCP/TLS 通用回退（当前为自有 relay 方案）。
 
 
 ## 0.2.4 新增（同步上游 300.04 / 300.05 到 Rust 重写）

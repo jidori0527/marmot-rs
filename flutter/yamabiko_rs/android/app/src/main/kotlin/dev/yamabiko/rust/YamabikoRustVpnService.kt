@@ -40,6 +40,7 @@ class YamabikoRustVpnService : VpnService() {
         val domestic = intent?.getStringExtra("domestic") ?: "cn"
         val paths = intent?.getIntExtra("paths", 1) ?: 1
         val rules = intent?.getStringExtra("rules") ?: ""
+        val lanes = intent?.getStringExtra("lanes") ?: ""
         if (server.isEmpty() || password.isEmpty()) {
             Log.e(TAG, "missing server/password")
             stopSelf()
@@ -123,7 +124,7 @@ class YamabikoRustVpnService : VpnService() {
         relay = LocalTlsRelay(hostPort(server).first, 8443).also { it.start() }
         val fallback = "127.0.0.1:${relay?.localPort ?: 0}"
         handle = RustTunnel.nativeStart(
-            pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback
+            pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback, lanes
         )
         if (handle == 0L) {
             stopTunnel()
@@ -152,6 +153,7 @@ class YamabikoRustVpnService : VpnService() {
         val domestic = intent.getStringExtra("domestic") ?: "cn"
         val paths = intent.getIntExtra("paths", 1)
         val rules = intent.getStringExtra("rules") ?: ""
+        val lanes = intent.getStringExtra("lanes") ?: ""
         if (server.isEmpty() || password.isEmpty()) return START_NOT_STICKY
         Log.i(TAG, "switching tunnel on fd=${pfd.fd} server=$server")
         RustTunnel.nativeStop(handle)
@@ -161,7 +163,7 @@ class YamabikoRustVpnService : VpnService() {
         relay = LocalTlsRelay(hostPort(server).first, 8443).also { it.start() }
         val fallback = "127.0.0.1:${relay?.localPort ?: 0}"
         handle = RustTunnel.nativeStart(
-            pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback
+            pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback, lanes
         )
         if (handle == 0L) {
             stopTunnel()

@@ -341,6 +341,37 @@ fn scan_adjacent_port(server: &str, psk: [u8; 32], sni: &str) -> Option<String> 
         .map(|(_, c)| c)
 }
 
+struct LaneCfg {
+    name: String,
+    server: String,
+    password: String,
+    sni: String,
+    paths: usize,
+}
+
+fn parse_lanes(text: &str) -> Vec<LaneCfg> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let mut it = line.splitn(5, '\u{1f}');
+        let (Some(name), Some(server), Some(password), Some(sni), Some(paths)) =
+            (it.next(), it.next(), it.next(), it.next(), it.next())
+        else {
+            continue;
+        };
+        if name.trim().is_empty() || server.trim().is_empty() || password.is_empty() {
+            continue;
+        }
+        out.push(LaneCfg {
+            name: name.trim().to_string(),
+            server: server.trim().to_string(),
+            password: password.to_string(),
+            sni: if sni.trim().is_empty() { "www.cloudflare.com".into() } else { sni.trim().to_string() },
+            paths: paths.trim().parse().unwrap_or(1).clamp(1, tsubasa_core::tunnel::MAX_PATHS),
+        });
+    }
+    out
+}
+
 fn run_tun(
     fd: RawFd,
     server: &str,
@@ -352,6 +383,7 @@ fn run_tun(
     paths: usize,
     rules_text: &str,
     fallback: &str,
+    lanes_text: &str,
     stop: Arc<AtomicBool>,
 ) {
     use std::time::Instant as StdInstant;
@@ -438,6 +470,35 @@ fn run_tun(
             return;
         }
     };
+    // Lanes: additional nodes, each with its own session and stream relay.
+    let mut lane_tunnels: Vec<Tunnel> = Vec::new();
+    let mut lane_map: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
+    for cfg in parse_lanes(lanes_text) {
+        let lpsk = tsubasa_core::crypto::derive_psk(cfg.password.as_bytes());
+        let sock = match UdpSocket::bind("0.0.0.0:0") {
+            Ok(s) => s,
+            Err(e) => {
+                log(&format!("lane {}: bind: {e}", cfg.name));
+                continue;
+            }
+        };
+        if let Err(e) = sock.connect(&cfg.server) {
+            log(&format!("lane {}: connect: {e}", cfg.name));
+            continue;
+        }
+        match Tunnel::connect_look_paths(sock, lpsk, &cfg.sni, Duration::from_secs(8), cfg.paths) {
+            Ok(t) => {
+                let idx = (lane_tunnels.len() + 1) as u8;
+                log(&format!(
+                    "lane {}: tunnel up: session {:08x} paths {}",
+                    cfg.name, t.session.id(), t.path_count()
+                ));
+                lane_map.insert(cfg.name, idx);
+                lane_tunnels.push(t);
+            }
+            Err(e) => log(&format!("lane {}: handshake: {e}", cfg.name)),
+        }
+    }
     S_SESSION.store(tunnel.session.id(), Ordering::Relaxed);
     S_UP.store(true, Ordering::Relaxed);
     log(&format!(
@@ -452,13 +513,17 @@ fn run_tun(
 
     // The stream layer: TCP connections end in smoltcp and ride as streams;
     // everything else is carried as plain IP packets in DATA frames.
-    let mut conn = Conn::new(StreamConfig {
+    let make_conn = || Conn::new(StreamConfig {
         client: true,
         max_packet: 1150,
         tail_repair: true,
         keepalive: Some(Duration::from_secs(5)),
         ..StreamConfig::default()
     });
+    let mut conns: Vec<Conn> = vec![make_conn()];
+    for _ in 0..lane_tunnels.len() {
+        conns.push(make_conn());
+    }
     let token: u32 = {
         use std::time::{SystemTime, UNIX_EPOCH};
         SystemTime::now()
@@ -467,6 +532,11 @@ fn run_tun(
             .unwrap_or(0)
             | 0xa500_0000
     };
+    let lane_count = conns.len();
+    let mut tokens: Vec<u32> = vec![token];
+    for i in 0..lane_tunnels.len() {
+        tokens.push(token.wrapping_add((i + 1) as u32));
+    }
     let local = tun_local(tun_addr);
     let local6 = tun_local6(tun_addr);
     if local != [10, 9, 0, 2] || local6.is_some() {
@@ -497,8 +567,9 @@ fn run_tun(
     // travels over the method channel.
     let rules_all = collect_rules(rules_text);
     let parse_at = StdInstant::now();
-    let rules = RuleSet::parse(&rules_all);
+    let rules = RuleSet::parse_with_lanes(&rules_all, &lane_map);
     let rule_count = rules.len();
+    net.set_lanes(lane_count);
     net.set_rules(rules);
     if rule_count > 0 {
         log(&format!(
@@ -669,7 +740,7 @@ fn run_tun(
 
         // smoltcp: answer the app, take what it wrote, hand it to the streams.
         let now = StdInstant::now();
-        for ip in net.poll(now, &mut conn) {
+        for ip in net.poll(now, &mut conns) {
             out_pkts += 1;
             rx_bytes += ip.len() as u64;
             unsafe {
@@ -679,9 +750,9 @@ fn run_tun(
 
         // Stream layer turn: timers, sends, and the wire.
         let now = StdInstant::now();
-        conn.on_timers(now);
-        conn.send_all(now);
-        for p in conn.take_out() {
+        conns[0].on_timers(now);
+        conns[0].send_all(now);
+        for p in conns[0].take_out() {
             sfx += 1;
             sfx_bytes += p.len() as u64;
             if let Err(e) = tunnel.send_stream(token, &p) {
@@ -705,21 +776,58 @@ fn run_tun(
                 if t == token {
                     sfrx += 1;
                     sfrx_bytes += data.len() as u64;
-                    conn.receive(&data, StdInstant::now());
+                    conns[0].receive(&data, StdInstant::now());
                 }
             }
             // Same turn: flush whatever the streams just freed up.
             let now = StdInstant::now();
-            conn.on_timers(now);
-            conn.send_all(now);
-            for p in conn.take_out() {
+            conns[0].on_timers(now);
+            conns[0].send_all(now);
+            for p in conns[0].take_out() {
                 sfx += 1;
                 sfx_bytes += p.len() as u64;
                 if let Err(e) = tunnel.send_stream(token, &p) {
                     log(&format!("send_stream: {e}"));
                 }
             }
-            for ip in net.poll(now, &mut conn) {
+            for ip in net.poll(now, &mut conns) {
+                out_pkts += 1;
+                rx_bytes += ip.len() as u64;
+                unsafe {
+                    let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
+                }
+            }
+        }
+        // Lane sessions: poll each lane's UDP socket and stream relay.
+        for li in 0..lane_tunnels.len() {
+            let (ips, streams) = lane_tunnels[li].poll_mixed(Duration::from_millis(0));
+            for ip in ips {
+                out_pkts += 1;
+                rx_bytes += ip.len() as u64;
+                raw_rx_bytes += ip.len() as u64;
+                net.note_udp_in(&ip);
+                unsafe {
+                    let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
+                }
+            }
+            for (t, data) in streams {
+                if t == tokens[li + 1] {
+                    sfrx += 1;
+                    sfrx_bytes += data.len() as u64;
+                    conns[li + 1].receive(&data, StdInstant::now());
+                }
+            }
+            let now = StdInstant::now();
+            conns[li + 1].on_timers(now);
+            conns[li + 1].send_all(now);
+            for p in conns[li + 1].take_out() {
+                sfx += 1;
+                sfx_bytes += p.len() as u64;
+                if let Err(e) = lane_tunnels[li].send_stream(tokens[li + 1], &p) {
+                    log(&format!("lane {} send_stream: {e}", li + 1));
+                }
+            }
+            for ip in net.poll(now, &mut conns) {
                 out_pkts += 1;
                 rx_bytes += ip.len() as u64;
                 unsafe {
@@ -731,20 +839,20 @@ fn run_tun(
         let mut fetch_done: Option<String> = None;
         if let Some(f) = fetch_job.as_mut() {
             let now = StdInstant::now();
-            fetch_done = f.step(&mut conn, now);
+            fetch_done = f.step(&mut conns[0], now);
         }
         if fetch_job.is_some() {
             let now = StdInstant::now();
-            conn.on_timers(now);
-            conn.send_all(now);
-            for p in conn.take_out() {
+            conns[0].on_timers(now);
+            conns[0].send_all(now);
+            for p in conns[0].take_out() {
                 sfx += 1;
                 sfx_bytes += p.len() as u64;
                 if let Err(e) = tunnel.send_stream(token, &p) {
                     log(&format!("send_stream: {e}"));
                 }
             }
-            for ip in net.poll(now, &mut conn) {
+            for ip in net.poll(now, &mut conns) {
                 out_pkts += 1;
                 rx_bytes += ip.len() as u64;
                 unsafe {
@@ -807,7 +915,7 @@ fn run_tun(
             }
         }
         {
-            let st = conn.stats();
+            let st = conns[0].stats();
             S_RTT_US.store(st.srtt.as_micros() as u64, Ordering::Relaxed);
             S_MIN_RTT_US.store(st.min_rtt.as_micros() as u64, Ordering::Relaxed);
             let loss = if st.loss.is_finite() && st.loss > 0.0 { st.loss } else { 0.0 };
@@ -866,6 +974,7 @@ mod jni_api {
             Some(tsubasa_core::rules::Action::Direct) => "direct",
             Some(tsubasa_core::rules::Action::Tunnel) => "proxy",
             Some(tsubasa_core::rules::Action::Block) => "block",
+            Some(tsubasa_core::rules::Action::Lane(_)) => "",
             None => "",
         };
         let out = format!("{{\"verdict\":\"{verdict}\"}}");
@@ -921,6 +1030,7 @@ mod jni_api {
         paths: jint,
         rules: JString,
         fallback: JString,
+        lanes: JString,
     ) -> jlong {
         let server: String = env
             .get_string(&server)
@@ -947,6 +1057,10 @@ mod jni_api {
             .get_string(&fallback)
             .map(|s| s.into())
             .unwrap_or_default();
+        let lanes: String = env
+            .get_string(&lanes)
+            .map(|s| s.into())
+            .unwrap_or_default();
         let domestic: String = env
             .get_string(&domestic)
             .map(|s| s.into())
@@ -956,7 +1070,7 @@ mod jni_api {
         let join = std::thread::spawn(move || {
             run_tun(
                 fd, &server, &password, &sni, &split, &tun_addr, &domestic,
-                paths.max(1) as usize, &rules, &fallback, st,
+                paths.max(1) as usize, &rules, &fallback, &lanes, st,
             )
         });
         let h = Box::new(Session {

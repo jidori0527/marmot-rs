@@ -460,6 +460,105 @@ class _SplitPageState extends State<SplitPage> {
                       Row(
                         children: [
                           Icon(
+                            Icons.alt_route,
+                            size: 18,
+                            color: YamabikoColors.muted(context),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            '通道（${s.lanes.length}）',
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const Spacer(),
+                          TextButton.icon(
+                            onPressed: _newLane,
+                            icon: const Icon(Icons.add, size: 16),
+                            label: const Text('新建'),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              minimumSize: const Size(0, 34),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (s.lanes.isEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4, bottom: 4),
+                          child: Text(
+                            '通道（lanes）把一部分域名指定到另一个节点：规则走到某条通道时，'
+                            '那条 TCP 流走通道设定的节点，其余仍走当前节点。',
+                            style: TextStyle(
+                              fontSize: 12,
+                              height: 1.5,
+                              color: YamabikoColors.muted(context),
+                            ),
+                          ),
+                        )
+                      else
+                        for (final e in s.lanes.entries)
+                          InkWell(
+                            onTap: () => _pickLaneNode(e.key),
+                            borderRadius: BorderRadius.circular(8),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      e.key,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    _laneNodeName(e.value),
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: YamabikoColors.muted(context),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.close, size: 16),
+                                    color: YamabikoColors.muted(context),
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 32,
+                                      minHeight: 32,
+                                    ),
+                                    onPressed: () => s.removeLane(e.key),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      if (s.isConnected && s.lanes.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            '改通道会重新连接当前节点。',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: YamabikoColors.orange,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                AppCard(
+                  margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
                             Icons.travel_explore,
                             size: 18,
                             color: YamabikoColors.muted(context),
@@ -829,7 +928,7 @@ class _SplitPageState extends State<SplitPage> {
     'direct' => '直连',
     'proxy' => '隧道',
     'block' => '拦截',
-    _ => v,
+    _ => '通道 $v',
   };
 
   static Color _verdictColor(BuildContext context, String v) => switch (v) {
@@ -848,6 +947,83 @@ class _SplitPageState extends State<SplitPage> {
       if (int.parse(m.group(i)!) > 255) return false;
     }
     return int.parse(m.group(5)!) <= 32;
+  }
+
+  String _laneNodeName(String id) {
+    for (final n in AppState.instance.nodes) {
+      if (n.id == id) return n.name;
+    }
+    return '(已删除节点)';
+  }
+
+  Future<void> _newLane() async {
+    final ctrl = TextEditingController();
+    String? error;
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('新建通道'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: '通道名（字母、数字、-、_）',
+              border: OutlineInputBorder(),
+              isDense: true,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final v = ctrl.text.trim();
+                if (!RegExp(r'^[A-Za-z0-9_-]{1,32}$').hasMatch(v)) {
+                  setLocal(() => error = '通道名只能是 1-32 位字母、数字、- 或 _');
+                  return;
+                }
+                if (AppState.instance.lanes.containsKey(v)) {
+                  setLocal(() => error = '已有同名通道');
+                  return;
+                }
+                Navigator.pop(ctx, v);
+              },
+              child: const Text('下一步'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (name == null || !mounted) return;
+    await _pickLaneNode(name);
+  }
+
+  Future<void> _pickLaneNode(String lane) async {
+    final s = AppState.instance;
+    if (s.nodes.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('先添加节点，再把通道设到节点上')),
+      );
+      return;
+    }
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text('把通道 $lane 设到哪个节点'),
+        children: [
+          for (final n in s.nodes)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, n.id),
+              child: Text('${n.name} · ${n.server}'),
+            ),
+        ],
+      ),
+    );
+    if (picked == null) return;
+    await s.setLane(lane, picked);
   }
 
   Future<void> _editRule(int? index) async {
@@ -895,7 +1071,10 @@ class _SplitPageState extends State<SplitPage> {
                     labelText: '走向',
                   ),
                   items: [
-                    for (final v in NameRule.rawVerdicts)
+                    for (final v in [
+                      ...NameRule.rawVerdicts,
+                      ...s.lanes.keys,
+                    ])
                       DropdownMenuItem(value: v, child: Text(_verdictLabel(v))),
                   ],
                   onChanged: (v) => setLocal(() => verdict = v ?? verdict),

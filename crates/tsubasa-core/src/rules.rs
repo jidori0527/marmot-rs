@@ -21,6 +21,7 @@ pub enum Action {
     Direct,
     Tunnel,
     Block,
+    Lane(u8),
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +44,12 @@ impl RuleSet {
     /// skipped so a typo in the editor never takes the tunnel down.  The
     /// maps keep a 360k-line rule pack cheap: a host is a few hash lookups.
     pub fn parse(text: &str) -> RuleSet {
+        Self::parse_with_lanes(text, &HashMap::new())
+    }
+
+    /// Parse rules, mapping an action that names a lane to its lane index;
+    /// unknown actions are skipped (a typo never takes the tunnel down).
+    pub fn parse_with_lanes(text: &str, lanes: &HashMap<String, u8>) -> RuleSet {
         let mut set = RuleSet::default();
         for line in text.lines() {
             let line = line.trim();
@@ -61,7 +68,10 @@ impl RuleSet {
                 "direct" => Action::Direct,
                 "proxy" | "tunnel" => Action::Tunnel,
                 "block" => Action::Block,
-                _ => continue,
+                name => match lanes.get(name) {
+                    Some(&idx) => Action::Lane(idx),
+                    None => continue,
+                },
             };
             let kind = k.trim().to_ascii_lowercase();
             match kind.as_str() {
