@@ -16,6 +16,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'custom_rule_sets.dart';
+import 'feedback.dart';
 import 'theme.dart';
 import 'update.dart';
 
@@ -567,8 +568,15 @@ class AppState extends ChangeNotifier {
   bool _foreground = true;
   int _pollCount = 0;
 
-  /// 自动设备档位：默认开启，只限制连接路径数；节点设置保留原值。
+  /// 自动设备档位：默认关闭（速度优先），只限制连接路径数；节点设置保留原值。
   bool autoProfile = false;
+
+  /// 自动提交未处理错误 / 原生崩溃；可在设置里关闭。
+  bool autoReport = true;
+  String _lastReportedError = '';
+
+  /// 启动后等待隧道建立时显示“连接中”，避免点了按钮却像没反应。
+  bool connecting = false;
   DeviceProfile deviceProfile = const DeviceProfile(cores: 4, totalMemMb: 4096);
 
   /// 当前设备下实际使用的路径数。自动档位不会增加路径，只会按设备/省电/温度封顶。
@@ -588,6 +596,45 @@ class AppState extends ChangeNotifier {
       cap = 3;
     }
     return requested.clamp(1, cap);
+  }
+
+  String get reportMeta =>
+      'Marmot Rust $kAppVersion · ${deviceProfile.label} · ${Platform.operatingSystemVersion}';
+
+  Future<void> setAutoReport(bool v) async {
+    if (autoReport == v) return;
+    autoReport = v;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setBool('auto_report', v);
+  }
+
+  void _reportErrorOnce(String message) {
+    if (!autoReport || message.isEmpty || message == _lastReportedError) return;
+    _lastReportedError = message;
+    unawaited(_reportAutomatic('connect-error', message));
+  }
+
+  Future<void> _reportAutomatic(String kind, String message) async {
+    if (!autoReport || message.isEmpty) return;
+    try {
+      await pullLogs();
+      await sendFeedback(
+        kind: kind,
+        message: message,
+        logs: logBuf,
+        meta: reportMeta,
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _takePendingCrash() async {
+    try {
+      final crash = await _ch.invokeMethod<String>('takeCrashLog') ?? '';
+      if (crash.trim().isNotEmpty) {
+        await _reportAutomatic('native-crash', crash);
+      }
+    } catch (_) {}
   }
 
   String get autoProfileLabel {
@@ -628,6 +675,7 @@ class AppState extends ChangeNotifier {
     themeMode = sp.getString('theme') ?? 'auto';
     palette = sp.getString('palette') ?? 'nozomi';
     autoProfile = sp.getBool('auto_profile') ?? false;
+    autoReport = sp.getBool('auto_report') ?? true;
     await _loadDeviceProfile();
     split = sp.getString('split') == 'global'
         ? SplitMode.global
@@ -776,6 +824,7 @@ class AppState extends ChangeNotifier {
       _startTick();
     }
     notifyListeners();
+    unawaited(_takePendingCrash());
     unawaited(_checkUpdate());
   }
 
@@ -1421,7 +1470,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> start() async {
-    if (busy || running) return;
+    if (busy || connecting || running) return;
     final node = activeNode;
     if (node == null || node.server.isEmpty || node.password.isEmpty) {
       lastError = '先去「代理」里填好服务器和密码';
@@ -1429,6 +1478,7 @@ class AppState extends ChangeNotifier {
       return;
     }
     busy = true;
+    connecting = true;
     lastError = '';
     stats = null;
     _resetSpeed();
@@ -1464,19 +1514,57 @@ class AppState extends ChangeNotifier {
         'rules': rulesWire,
       });
       if (ok == true) {
-        running = true;
-        since = DateTime.now();
-        _startTick();
+        // startVpn only starts the service; wait for the core's handshake.
+        // Without this the card fell back to “未运行” and the button to a
+        // play icon while the tunnel was still connecting (so another tap
+        // was ignored). Stay in “连接中” until S_UP or an error appears.
+        var up = false;
+        for (var i = 0; i < 100; i++) {
+          await Future.delayed(const Duration(milliseconds: 200));
+          try {
+            final raw = await _ch.invokeMethod<String>('stats') ?? '';
+            final st = RustStats.tryDecode(raw);
+            if (st != null) {
+              stats = st;
+              if (st.up) {
+                up = true;
+                break;
+              }
+              if (st.err.isNotEmpty) {
+                lastError = st.err;
+                break;
+              }
+            }
+          } catch (_) {}
+        }
+        if (up) {
+          running = true;
+          since = DateTime.now();
+          _startTick();
+        } else {
+          if (lastError.isEmpty) {
+            lastError = '连接超时（20 秒），请查看诊断日志';
+          }
+          try {
+            await _ch.invokeMethod<bool>('stopVpn');
+          } catch (_) {}
+          stats = null;
+          _reportErrorOnce(lastError);
+        }
       } else {
         lastError = '未授予 VPN 权限';
       }
     } on PlatformException catch (e) {
       lastError = e.message ?? e.code;
+      _reportErrorOnce(lastError);
     } catch (e) {
       lastError = '$e';
+      _reportErrorOnce(lastError);
+    } finally {
+      busy = false;
+      connecting = false;
+      notifyListeners();
     }
-    busy = false;
-    notifyListeners();
   }
 
   Future<void> stop() async {
@@ -1650,6 +1738,7 @@ class AppState extends ChangeNotifier {
       if (s != null) {
         stats = s;
         _sampleSpeed(s);
+        if (s.err.isNotEmpty && !s.up) _reportErrorOnce(s.err);
       }
       if (_pollCount++ % 4 == 0) {
         try {
@@ -1663,6 +1752,17 @@ class AppState extends ChangeNotifier {
         } catch (_) {}
       }
       final active = await _ch.invokeMethod<bool>('vpnActive') ?? false;
+      if (running && s != null && s.err.isNotEmpty && !s.up) {
+        lastError = s.err;
+        running = false;
+        since = null;
+        _stopTick();
+        stats = null;
+        _resetSpeed();
+        try {
+          await _ch.invokeMethod<bool>('stopVpn');
+        } catch (_) {}
+      }
       if (!active && running) {
         running = false;
         since = null;

@@ -8,12 +8,16 @@ import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.PowerManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.net.InetSocketAddress
+import java.text.SimpleDateFormat
+import java.util.Date
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -30,6 +34,20 @@ open class MainActivity : FlutterActivity() {
     private var pendingDomestic = "cn"
     private var pendingPaths = 1
     private var pendingRules = ""
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(Date())
+                File(filesDir, "crash_pending.txt").writeText(
+                    "$stamp\n${throwable.stackTraceToString()}\n"
+                )
+            } catch (_: Throwable) {}
+            previous?.uncaughtException(thread, throwable)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -171,6 +189,20 @@ open class MainActivity : FlutterActivity() {
                         }
                     }
                     "logs" -> result.success(RustTunnel.nativeLogs() ?: "")
+                    "takeCrashLog" -> {
+                        try {
+                            val f = File(filesDir, "crash_pending.txt")
+                            if (f.exists()) {
+                                val text = f.readText()
+                                f.delete()
+                                result.success(text)
+                            } else {
+                                result.success("")
+                            }
+                        } catch (_: Throwable) {
+                            result.success("")
+                        }
+                    }
                     "chnrouteInfo" -> result.success(RustTunnel.nativeChnrouteInfo() ?: "")
                     "countries" -> result.success(RustTunnel.nativeCountries() ?: "[]")
                     "domesticInfo" -> result.success(

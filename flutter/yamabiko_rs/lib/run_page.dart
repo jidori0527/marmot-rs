@@ -98,7 +98,9 @@ class _RunPageState extends State<RunPage> {
 
 String _detailsSummary(AppState s) {
   final st = s.stats;
-  if (!s.isConnected || st == null || !st.hasLink) return '未运行';
+  if (s.connecting) return '连接中…';
+  if (!s.isConnected) return '未运行';
+  if (st == null || !st.hasLink) return '已连接 · 等待链路数据';
   return '${st.rttMs.toStringAsFixed(0)} ms · 质量 ${_qualityOf(st.rttMs)}';
 }
 
@@ -187,7 +189,8 @@ class _StatusCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final connected = s.isConnected;
-    final busy = s.busy;
+    final connecting = s.connecting;
+    final busy = s.busy || connecting;
     final st = connected ? s.stats : null;
     final accent = YamabikoColors.green;
     final host = _hostOf(node.server);
@@ -222,17 +225,21 @@ class _StatusCard extends StatelessWidget {
                   vertical: 4,
                 ),
                 decoration: BoxDecoration(
-                  color: connected
+                  color: (connected || connecting)
                       ? accent.withValues(alpha: 0.12)
                       : (dark ? YamabikoColors.tileDark : YamabikoColors.tile),
                   borderRadius: BorderRadius.circular(999),
                 ),
                 child: Text(
-                  connected ? '运行中' : (busy ? '连接中' : '未运行'),
+                  connected
+                      ? '运行中'
+                      : (connecting ? '连接中' : (s.busy ? '停止中' : '未运行')),
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: connected ? accent : YamabikoColors.muted(context),
+                    color: (connected || connecting)
+                        ? accent
+                        : YamabikoColors.muted(context),
                   ),
                 ),
               ),
@@ -298,6 +305,28 @@ class _StatusCard extends StatelessWidget {
               ),
             ],
           ),
+          if (connecting) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const SizedBox(
+                  width: 13,
+                  height: 13,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '正在连接「${node.name.isEmpty ? host : node.name}」…',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: YamabikoColors.muted(context),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 16),
           Row(
             children: [

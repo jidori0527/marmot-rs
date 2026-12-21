@@ -1,5 +1,6 @@
 // Yamabiko Rust — application entry point.
 
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_state.dart';
 import 'design.dart';
+import 'feedback.dart';
 import 'glass.dart';
 import 'nodes_page.dart';
 import 'run_page.dart';
@@ -32,15 +34,37 @@ Future<void> startFromTile() async {
   } catch (_) {
     openApp = true;
   } finally {
-    await const MethodChannel('yamabiko_rs').invokeMethod('finishTile', openApp);
+    await const MethodChannel('yamabiko_rs')
+        .invokeMethod('finishTile', openApp);
   }
 }
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Unhandled Dart/Flutter errors go straight to the feedback endpoint. Native
+  // crashes are written by MainActivity and picked up on the next launch.
+  void reportAuto(String kind, String message) {
+    if (!AppState.instance.autoReport) return;
+    unawaited(
+      sendFeedback(kind: kind, message: message, meta: 'Marmot $kAppVersion'),
+    );
+  }
+
+  FlutterError.onError = (details) {
+    FlutterError.presentError(details);
+    reportAuto(
+      'flutter-error',
+      '${details.exceptionAsString()}\n${details.stack ?? ''}',
+    );
+  };
+  ui.PlatformDispatcher.instance.onError = (error, stack) {
+    reportAuto('dart-error', '$error\n$stack');
+    return true;
+  };
   final sp = await SharedPreferences.getInstance();
   AppState.instance.themeMode = sp.getString('theme') ?? 'auto';
   AppState.instance.palette = sp.getString('palette') ?? 'nozomi';
+  AppState.instance.autoReport = sp.getBool('auto_report') ?? true;
   await Design.instance.load();
   runApp(const YamabikoApp());
   AppState.instance.load();

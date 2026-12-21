@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import 'app_state.dart';
 import 'design_page.dart';
+import 'feedback_page.dart';
 import 'geo.dart';
 import 'ip_lookup_page.dart';
 import 'logs_page.dart';
@@ -238,6 +239,52 @@ class _SettingsPageState extends State<SettingsPage> {
                           icon: Icons.bug_report_outlined,
                           title: '诊断日志',
                           onTap: () => _push(const LogsPage()),
+                        ),
+                      ),
+                    ),
+                    const _SectionLabel('反馈'),
+                    AppCard(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: Column(
+                          children: [
+                            _Entry(
+                              icon: Icons.feedback_outlined,
+                              title: '问题反馈',
+                              subtitle: '直接发给开发者，可附诊断日志',
+                              onTap: () => _push(const FeedbackPage()),
+                            ),
+                            ListTile(
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              leading: Icon(
+                                Icons.cloud_upload_outlined,
+                                color: YamabikoColors.green,
+                                size: 22,
+                              ),
+                              title: const Text(
+                                '自动提交错误日志',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '崩溃 / 连接失败时自动上报，不带节点密码',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: YamabikoColors.muted(context),
+                                ),
+                              ),
+                              trailing: Switch.adaptive(
+                                value: s.autoReport,
+                                activeTrackColor: YamabikoColors.green,
+                                onChanged: s.setAutoReport,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ),
