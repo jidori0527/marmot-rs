@@ -80,6 +80,7 @@ class YamabikoApp extends StatefulWidget {
 class _YamabikoAppState extends State<YamabikoApp> with WidgetsBindingObserver {
   late String _themeMode = AppState.instance.themeMode;
   late String _palette = AppState.instance.palette;
+  late double _typeSize = Design.instance.tokens.typeSize;
   ThemeData? _light;
   ThemeData? _dark;
 
@@ -88,18 +89,26 @@ class _YamabikoAppState extends State<YamabikoApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     AppState.instance.addListener(_onAppState);
+    Design.instance.addListener(_onDesign);
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     AppState.instance.removeListener(_onAppState);
+    Design.instance.removeListener(_onDesign);
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     AppState.instance.setForeground(state == AppLifecycleState.resumed);
+  }
+
+  void _onDesign() {
+    final ts = Design.instance.tokens.typeSize;
+    if (ts == _typeSize) return;
+    setState(() => _typeSize = ts);
   }
 
   void _onAppState() {
@@ -123,29 +132,25 @@ class _YamabikoAppState extends State<YamabikoApp> with WidgetsBindingObserver {
       'dark' => ThemeMode.dark,
       _ => ThemeMode.system,
     };
-    return ListenableBuilder(
-      listenable: Design.instance,
-      builder: (context, _) => MaterialApp(
-        title: 'Yamabiko',
-        debugShowCheckedModeBanner: false,
-        theme: light,
-        darkTheme: dark,
-        themeMode: mode,
-        locale: const Locale('zh'),
-        supportedLocales: const [Locale('zh'), Locale('en')],
-        localizationsDelegates: const [
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context).copyWith(
-            textScaler: TextScaler.linear(Design.instance.tokens.typeSize),
-          ),
-          child: child!,
-        ),
-        home: const MainShell(),
+    return MaterialApp(
+      title: 'Yamabiko',
+      debugShowCheckedModeBanner: false,
+      theme: light,
+      darkTheme: dark,
+      themeMode: mode,
+      locale: const Locale('zh'),
+      supportedLocales: const [Locale('zh'), Locale('en')],
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(textScaler: TextScaler.linear(_typeSize)),
+        child: child!,
       ),
+      home: const MainShell(),
     );
   }
 }

@@ -32,16 +32,12 @@ class SplitPage extends StatefulWidget {
 
 class _SplitPageState extends State<SplitPage> {
   final _tryCtrl = TextEditingController();
-  final _dohCtrl = TextEditingController();
   String _tryResult = '';
   bool _trying = false;
-  String _dohResult = '';
-  bool _dohBusy = false;
 
   @override
   void dispose() {
     _tryCtrl.dispose();
-    _dohCtrl.dispose();
     super.dispose();
   }
 
@@ -478,6 +474,15 @@ class _SplitPageState extends State<SplitPage> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '规则判定 + DoH 解析 A / AAAA（DNSPod DoH 优先，阿里 DoH 回退）',
+                        style: TextStyle(
+                          fontSize: 11,
+                          height: 1.45,
+                          color: YamabikoColors.muted(context),
+                        ),
+                      ),
                       const SizedBox(height: 10),
                       Row(
                         children: [
@@ -506,71 +511,6 @@ class _SplitPageState extends State<SplitPage> {
                           padding: const EdgeInsets.only(top: 8),
                           child: Text(
                             _tryResult,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                AppCard(
-                  margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.dns_outlined,
-                            size: 18,
-                            color: YamabikoColors.muted(context),
-                          ),
-                          const SizedBox(width: 6),
-                          const Text(
-                            'DoH 解析',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '用 DNS over HTTPS 查询 A / AAAA，并同时看域名规则判定；DNSPod DoH 优先，阿里 DoH 回退。',
-                        style: TextStyle(
-                          fontSize: 11,
-                          height: 1.45,
-                          color: YamabikoColors.muted(context),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _dohCtrl,
-                              autocorrect: false,
-                              enableSuggestions: false,
-                              decoration: const InputDecoration(
-                                hintText: 'example.com',
-                                border: OutlineInputBorder(),
-                                isDense: true,
-                              ),
-                              onSubmitted: (_) => _resolveDoh(),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          FilledButton(
-                            onPressed: _dohBusy ? null : _resolveDoh,
-                            child: Text(_dohBusy ? '…' : '解析'),
-                          ),
-                        ],
-                      ),
-                      if (_dohResult.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8),
-                          child: SelectableText(
-                            _dohResult,
                             style: const TextStyle(fontSize: 12, height: 1.45),
                           ),
                         ),
@@ -785,93 +725,79 @@ class _SplitPageState extends State<SplitPage> {
       _trying = true;
       _tryResult = '';
     });
-    final v = await AppState.instance.tryNameRule(h);
-    if (!mounted) return;
-    final label = switch (v) {
-      'direct' => '直连（命中规则）',
-      'proxy' => '隧道（命中规则）',
-      'block' => '拦截（命中规则）',
-      _ => '未命中域名规则（按地址 / 家乡国家网段判定）',
-    };
-    setState(() {
-      _trying = false;
-      _tryResult = '$h → $label';
-    });
-  }
-
-  Future<void> _resolveDoh() async {
-    final name = _dohCtrl.text.trim();
-    if (name.isEmpty) return;
-    setState(() {
-      _dohBusy = true;
-      _dohResult = '';
-    });
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 4)
       ..userAgent = 'yamabiko-rs';
-    Future<List<String>> ask(String type) async {
-      for (final base in const [
-        'https://doh.pub/dns-query',
-        'https://dns.alidns.com/resolve',
-      ]) {
-        try {
-          final uri = Uri.parse(base)
-              .replace(queryParameters: {'name': name, 'type': type});
-          final req = await client
-              .getUrl(uri)
-              .timeout(const Duration(seconds: 5));
-          req.headers.set(HttpHeaders.acceptHeader, 'application/dns-json');
-          final resp = await req.close().timeout(const Duration(seconds: 6));
-          if (resp.statusCode != 200) {
-            await resp.drain<void>();
-            continue;
-          }
-          final text = await resp
-              .transform(utf8.decoder)
-              .join()
-              .timeout(const Duration(seconds: 6));
-          final j = jsonDecode(text);
-          if (j is! Map || j['Status'] != 0) continue;
-          final ans = j['Answer'];
-          if (ans is! List) continue;
-          final ips = <String>[];
-          for (final a in ans) {
-            if (a is Map && a['data'] is String) ips.add('${a['data']}');
-          }
-          if (ips.isNotEmpty) return ips;
-        } catch (_) {
-          // Try the next resolver.
-        }
-      }
-      return const [];
-    }
-
     try {
-      final results = await Future.wait([ask('A'), ask('AAAA')]);
-      final a = results[0];
-      final aaaa = results[1];
-      final verdict = await AppState.instance.tryNameRule(name);
-      final route = switch (verdict) {
-        'direct' => '规则：直连',
-        'proxy' => '规则：隧道',
-        'block' => '规则：拦截',
-        _ => '规则未命中（按地址判定）',
-      };
-      final lines = <String>['$name · $route'];
-      if (a.isNotEmpty) lines.add('A  ${a.join(', ')}');
-      if (aaaa.isNotEmpty) lines.add('AAAA  ${aaaa.join(', ')}');
-      if (a.isEmpty && aaaa.isEmpty) lines.add('无解析结果（DoH 超时或被网络拦截）');
+      final results = await Future.wait([
+        _dohAsk(client, h, 'A'),
+        _dohAsk(client, h, 'AAAA'),
+      ]);
+      final v = await AppState.instance.tryNameRule(h);
       if (!mounted) return;
+      final label = switch (v) {
+        'direct' => '直连（命中规则）',
+        'proxy' => '隧道（命中规则）',
+        'block' => '拦截（命中规则）',
+        _ => '未命中域名规则（按地址 / 家乡国家网段判定）',
+      };
+      final lines = <String>['$h → $label'];
+      if (results[0].isNotEmpty) lines.add('A  ${results[0].join(', ')}');
+      if (results[1].isNotEmpty) lines.add('AAAA  ${results[1].join(', ')}');
+      if (results[0].isEmpty && results[1].isEmpty) {
+        lines.add('DoH 无结果（超时或被网络拦截）');
+      }
       setState(() {
-        _dohBusy = false;
-        _dohResult = lines.join('\n');
+        _trying = false;
+        _tryResult = lines.join('\n');
       });
     } finally {
       client.close(force: true);
-      if (mounted && _dohBusy) {
-        setState(() => _dohBusy = false);
+      if (mounted && _trying) {
+        setState(() => _trying = false);
       }
     }
+  }
+
+  Future<List<String>> _dohAsk(
+    HttpClient client,
+    String name,
+    String type,
+  ) async {
+    for (final base in const [
+      'https://doh.pub/dns-query',
+      'https://dns.alidns.com/resolve',
+    ]) {
+      try {
+        final uri = Uri.parse(base)
+            .replace(queryParameters: {'name': name, 'type': type});
+        final req = await client
+            .getUrl(uri)
+            .timeout(const Duration(seconds: 5));
+        req.headers.set(HttpHeaders.acceptHeader, 'application/dns-json');
+        final resp = await req.close().timeout(const Duration(seconds: 6));
+        if (resp.statusCode != 200) {
+          await resp.drain<void>();
+          continue;
+        }
+        final text = await resp
+            .transform(utf8.decoder)
+            .join()
+            .timeout(const Duration(seconds: 6));
+        final j = jsonDecode(text);
+        if (j is! Map || j['Status'] != 0) continue;
+        final ans = j['Answer'];
+        if (ans is! List) continue;
+        final ips = <String>[];
+        for (final a in ans) {
+          if (a is Map && a['data'] is String) ips.add('${a['data']}');
+        }
+        if (ips.isNotEmpty) return ips;
+      } catch (_) {
+        // Try the next resolver.
+      }
+    }
+    return const [];
   }
 
   Future<void> _refreshPack() async {

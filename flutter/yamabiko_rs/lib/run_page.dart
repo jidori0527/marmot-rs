@@ -74,6 +74,19 @@ class _RunPageState extends State<RunPage> {
                         _ErrorCard(
                           text: _friendlyError(err),
                           onRetry: () => s.start(),
+                          onSwitch:
+                              err.contains('look handshake: no answer') &&
+                                  s.nodes.length > 1
+                              ? () async {
+                                  final i = s.nodes.indexWhere(
+                                    (n) => n.id == s.activeNodeId,
+                                  );
+                                  final next =
+                                      s.nodes[(i + 1) % s.nodes.length];
+                                  await s.selectNode(next.id);
+                                  await s.start();
+                                }
+                              : null,
                         ),
                       _SpeedCard(s: s),
                       _SpeedTestCard(s: s),
@@ -108,6 +121,42 @@ String _detailsSummary(AppState s) {
   return '${st.rttMs.toStringAsFixed(0)} ms · 质量 ${_qualityOf(st.rttMs)}';
 }
 
+Future<void> _showUpdateDialog(BuildContext context, ReleaseInfo info) async {
+  final notes = info.notes.trim();
+  final go = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('发现新版本 ${info.version}'),
+      content: SingleChildScrollView(
+        child: Text(
+          notes.isEmpty ? '应用内下载并安装新版本，完成后自动打开系统安装器。' : notes,
+          style: const TextStyle(fontSize: 13, height: 1.5),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('稍后'),
+        ),
+        if (info.apkUrl.isNotEmpty)
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: YamabikoColors.green,
+            ),
+            child: const Text('立即更新'),
+          ),
+      ],
+    ),
+  );
+  if (go != true || !context.mounted) return;
+  final ok = await downloadUpdate(info.apkUrl);
+  if (!context.mounted) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(content: Text(ok ? '已开始下载，完成后自动打开安装' : '下载失败，请检查网络')),
+  );
+}
+
 class _UpdateBanner extends StatelessWidget {
   final ReleaseInfo info;
   const _UpdateBanner({required this.info});
@@ -117,14 +166,7 @@ class _UpdateBanner extends StatelessWidget {
     return AppCard(
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: () async {
-          final ok = await openExternal(info.url);
-          if (!ok && context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(content: Text('没能打开浏览器，去 GitHub 找最新 Release')),
-            );
-          }
-        },
+        onTap: () => _showUpdateDialog(context, info),
         child: Row(
           children: [
             Icon(Icons.system_update_outlined, color: YamabikoColors.green),
@@ -139,7 +181,7 @@ class _UpdateBanner extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '点此打开 GitHub Release 下载',
+                    '点此在应用内下载并安装（不跳浏览器）',
                     style: TextStyle(
                       fontSize: 11,
                       color: YamabikoColors.muted(context),
@@ -460,7 +502,8 @@ String _friendlyError(String raw) {
 class _ErrorCard extends StatelessWidget {
   final String text;
   final VoidCallback onRetry;
-  const _ErrorCard({required this.text, required this.onRetry});
+  final VoidCallback? onSwitch;
+  const _ErrorCard({required this.text, required this.onRetry, this.onSwitch});
 
   @override
   Widget build(BuildContext context) {
@@ -497,6 +540,15 @@ class _ErrorCard extends StatelessWidget {
             ),
             child: const Text('重试'),
           ),
+          if (onSwitch != null)
+            TextButton(
+              onPressed: onSwitch,
+              style: TextButton.styleFrom(
+                minimumSize: const Size(52, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+              ),
+              child: const Text('换节点'),
+            ),
           TextButton(
             onPressed: () {
               Navigator.of(

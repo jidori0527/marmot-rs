@@ -50,59 +50,41 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
-  void _showRelease(ReleaseInfo info) {
+  Future<void> _showRelease(ReleaseInfo info) async {
     final notes = info.notes.trim();
-    showDialog<void>(
+    final go = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('发现新版本 ${info.version}'),
         content: SingleChildScrollView(
           child: Text(
-            notes.isEmpty ? '点「打开下载页」到 GitHub Releases 取新安装包。' : notes,
+            notes.isEmpty ? '应用内下载并安装新版本，完成后自动打开系统安装器。' : notes,
             style: const TextStyle(fontSize: 13, height: 1.5),
           ),
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx),
+            onPressed: () => Navigator.pop(ctx, false),
             child: const Text('稍后'),
           ),
           if (info.apkUrl.isNotEmpty)
             FilledButton(
-              onPressed: () async {
-                Navigator.pop(ctx);
-                final ok = await downloadUpdate(info.apkUrl);
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(ok ? '已加入下载，完成后点通知安装' : '下载失败')),
-                  );
-                }
-              },
+              onPressed: () => Navigator.pop(ctx, true),
               style: FilledButton.styleFrom(
                 backgroundColor: YamabikoColors.green,
               ),
-              child: const Text('下载更新'),
+              child: const Text('立即更新'),
             ),
-          FilledButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              final ok = info.url.isNotEmpty
-                  ? await openExternal(info.url)
-                  : false;
-              if (!ok && mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('没能打开浏览器，去 GitHub 找最新 Release')),
-                );
-              }
-            },
-            style: FilledButton.styleFrom(
-              backgroundColor: YamabikoColors.green,
-            ),
-            child: const Text('打开下载页'),
-          ),
         ],
       ),
     );
+    if (go != true || !mounted) return;
+    final ok = await downloadUpdate(info.apkUrl);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(ok ? '已开始下载，完成后自动打开安装' : '下载失败，请检查网络')),
+      );
+    }
   }
 
   String _perAppLine(AppState s) {
@@ -187,7 +169,7 @@ class _SettingsPageState extends State<SettingsPage> {
                             _Entry(
                               icon: Icons.travel_explore,
                               title: 'IP 归属查询',
-                              subtitle: '查 IP 的国家 / 城市 / 运营商（ip-api.com）',
+                              subtitle: '查 IP 的国家 / 城市 / 运营商（ipwho.is）',
                               onTap: () => _push(const IpLookupPage()),
                             ),
                           ],

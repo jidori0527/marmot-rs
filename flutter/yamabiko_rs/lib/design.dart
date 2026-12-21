@@ -5,6 +5,7 @@
 // one change re-shapes the whole app — 设置 → 设计参数 does exactly that, and
 // the values are kept between launches.
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -99,6 +100,7 @@ class Design extends ChangeNotifier {
   static const _prefsKey = 'design';
 
   DesignTokens tokens = DesignTokens.defaults;
+  Timer? _saveTimer;
 
   Future<void> load() async {
     final sp = await SharedPreferences.getInstance();
@@ -121,8 +123,13 @@ class Design extends ChangeNotifier {
   Future<void> set(DesignTokens t) async {
     tokens = t;
     notifyListeners();
-    final sp = await SharedPreferences.getInstance();
-    await sp.setString(_prefsKey, jsonEncode(t.toJson()));
+    // Persist after the drag settles: a slider fires onChanged every frame,
+    // and a SharedPreferences write for each one only adds jank.
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 250), () {
+      final sp = SharedPreferences.getInstance();
+      unawaited(sp.then((s) => s.setString(_prefsKey, jsonEncode(t.toJson()))));
+    });
   }
 
   Future<void> reset() => set(DesignTokens.defaults);

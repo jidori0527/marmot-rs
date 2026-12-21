@@ -1,5 +1,5 @@
-// Yamabiko Rust — 流量 · IP 归属查询 (ip-api.com, plain HTTP; the request
-// rides the connection the phone currently has, tunnel included).
+// Yamabiko Rust — 流量 · IP 归属查询 (ipwho.is, HTTPS; the request rides the
+// connection the phone currently has, tunnel included).
 
 import 'dart:convert';
 import 'dart:io';
@@ -39,17 +39,25 @@ class _IpLookupPageState extends State<IpLookupPage> {
       ..connectionTimeout = const Duration(seconds: 12)
       ..userAgent = 'yamabiko-rs';
     try {
-      final url = Uri.parse(
-        'http://ip-api.com/json/${Uri.encodeComponent(q)}'
-        '?fields=status,message,query,country,regionName,city,isp,org,as',
-      );
+      final url = Uri.parse('https://ipwho.is/${Uri.encodeComponent(q)}');
       final req = await client.getUrl(url);
       final resp = await req.close().timeout(const Duration(seconds: 15));
       final body = await utf8.decodeStream(resp);
       final m = jsonDecode(body);
       if (!mounted) return;
-      if (m is Map && m['status'] == 'success') {
-        setState(() => _data = Map<String, dynamic>.from(m));
+      if (m is Map && m['success'] == true) {
+        final c = m['connection'] is Map ? m['connection'] as Map : const {};
+        setState(
+          () => _data = {
+            'query': '${m['ip'] ?? ''}',
+            'country': '${m['country'] ?? ''}',
+            'regionName': '${m['region'] ?? ''}',
+            'city': '${m['city'] ?? ''}',
+            'isp': '${c['isp'] ?? ''}',
+            'org': '${c['org'] ?? ''}',
+            'as': c['asn'] == null ? '' : 'AS${c['asn']}',
+          },
+        );
       } else {
         setState(() => _err = '${(m is Map ? m['message'] : null) ?? '查询失败'}');
       }
@@ -74,7 +82,7 @@ class _IpLookupPageState extends State<IpLookupPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  '输入 IP 或留空查当前出口（经 ip-api.com）',
+                  '输入 IP 或留空查当前出口（经 ipwho.is，HTTPS）',
                   style: TextStyle(fontSize: 13),
                 ),
                 const SizedBox(height: 10),

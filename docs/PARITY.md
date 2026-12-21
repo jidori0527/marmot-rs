@@ -1,4 +1,4 @@
-# 功能对照：trial 2.9.26 → yamabiko-rs 0.4.12
+# 功能对照：trial 2.9.26 → yamabiko-rs 0.4.13
 
 对照基准是 trial（`mobile/trial`，Flutter + Go 内核）的页面与设置项。状态：
 
@@ -70,7 +70,7 @@
 | 外观与主题（自动/浅色/深色、7 调色板横排） | ✅ | |
 | 分流规则入口 | ✅ | 设置 → 分流 → `split_page.dart`：出站模式、家乡国家（239 国 + 不设 + 中/代码搜索）、IPv6（拦截 / 经隧道）、规则包（10 列表更新）、域名规则（手动，4 种类型）、域名查询、直连统计；通道未做 |
 | 分应用代理入口 | ✅ | |
-| 流量 · IP 归属查询（ip-api.com） | ✅ | v0.2.5：`ip_lookup_page.dart`，输入 IP 或留空查当前出口，经 ip-api.com 返回国家/省市/ISP/组织/AS |
+| 流量 · IP 归属查询（ipwho.is HTTPS） | ✅ | v0.2.5：`ip_lookup_page.dart`，输入 IP 或留空查当前出口，经 ipwho.is（HTTPS）返回国家/省市/ISP/组织/AS；v0.4.13 从明文 ip-api.com 切换，避免 Android 9+ 明文限制 |
 | 运行诊断 · 诊断日志（核心环形日志、刷新、等宽可选文本） | ✅ | Rust 侧 400 行环形缓冲，JNI `nativeLogs` |
 | 设计 · 设计参数（圆角/间距/字号/玻璃/模糊/阴影/恢复默认） | ✅ | 沿用 trial 设计页 |
 | 版本与更新 · 检查更新（GitHub Releases） | ✅ | 发现新版本对话框有「下载更新」（DownloadManager 下载 APK，通知安装）和「打开下载页」 |
@@ -98,7 +98,7 @@
 - **规则包**：App `refreshRulesPack` 下载 manifest 与 10 份列表，按 `+.` 后缀 / 裸域精确转 `kind|value|verdict` 行，写到 `files/rules_pack.txt`（按 `@path` 传给 JNI，`collect_rules` 读入，不经过 MethodChannel；94 ms 解析 352,694 条）。分流页可手动更新；JNI 校验规则日志显示条数与解析耗时。
 - **域名查询**：JNI `nativeTryName(rules, host)` 用同一 RuleSet 判手动+规则包，返回 direct/proxy/block；分流页「域名查询」卡展示。
 - **流量账本**：AppState 由 stats 字节差按天累计（↑/↓/直连↑/直连↓，60 天窗口，SharedPreferences），流量页「流量账本」卡显示今日 / 近 7 天 / 近 30 天，直连字节来自 stats 的 directTx/directRx。
-- **IP 归属查询**：设置 → 流量·IP 归属查询（`ip_lookup_page.dart`，ip-api.com，留空查当前出口）。
+- **IP 归属查询**：设置 → 流量·IP 归属查询（`ip_lookup_page.dart`，v0.4.13 起 ipwho.is HTTPS，留空查当前出口）。
 - **协议级延迟探测**：`tsubasa-core/src/probe.rs::look_rtt`（Chrome QUIC-look 握手，1.8 s 超时）；JNI `nativeProbe`；代理页标题栏测速按钮并行探测全部节点，每行显示 ms / 超时。
 - **验证（MuMu，v0.2.5）**：`cargo test` 27 通过（tsubasa-core 25 + yamabiko-android 2）；规则包日志 352,694 条 / 解析 94 ms；手工规则 example.com 精确=直连时 `direct=1 sfx=0` 且 example.com 载入；`www.apple.com`（规则包 direct 后缀）载入且 direct=1；paths=4 仪表盘 4/4 活跃；域名查询 `www.apple.com → 直连（命中规则）`；流量账本今日有累计；IP 查询显示出口归属；延迟探测显示 240 ms / 465 ms。
 - **仍未做**：通道（lanes）、DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、per-hop loss / delivered、热切换、流量按域名/应用持久排行。
