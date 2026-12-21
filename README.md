@@ -53,6 +53,7 @@
   - [x] v0.4.7：启动按钮增加「正在连接中」状态（等待核心握手成功再进入运行中，超时/错误显示反馈）；设置→反馈：问题反馈页（Cloudflare Worker 转发到 Telegram）、自动提交错误日志开关；Dart/Flutter 未捕获错误与 Android 原生崩溃自动上报
   - [x] v0.4.8：设置页外观修复——颜色选择去掉外圈光晕；外观/浅色/深色分段按钮加细描边，不再只剩文字
   - [x] v0.4.9：JNI 统计/日志/连接/主机读取移到后台线程，避免核心锁住 Android 主线程导致界面卡死；清理分析器告警
+  - [x] v0.4.10：悬浮玻璃菜单支持左右滑动切换（约 56px 一档）；长按菜单后拖动同样可切换，带触感反馈
   - [x] v0.3.9：合并 PR #1/#2：自定义规则集 URL 导入（YAML / Clash 文本 / dnsmasq / 纯域名与 IPv4 CIDR），持久化、24h 刷新、逐条开关；合并 PR #3：Android 快捷设置磁贴开关 VPN
   - [x] v0.3.8：UDP 隧道 socket 申请 4 MB 收发缓冲（1G 链路突发不再卡在 208 KB 内核队列）；`poll_mixed` 的 pollfd 改栈上数组，热路径不再每轮 malloc；Go 版 TUN 读批 64→128；本机 4 路径 QUIC look 实测 50 MB / 438–500 ms（约 0.85–0.91 Gbps，服务器 cap 1 Gbps）
   - [x] v0.3.7：今日按域名持久排行（`host_ledger`，重启/跨小时保留当天；流量页新增卡片）；README 图标；仓库更名 Marmot；`flutter analyze` 无 error

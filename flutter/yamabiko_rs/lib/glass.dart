@@ -571,7 +571,7 @@ class GlassTabItem {
 
 /// A floating liquid-glass tab bar: a capsule that hovers above the bottom
 /// edge, blurring the page behind it. The selected pill slides with a spring.
-class GlassTabBar extends StatelessWidget {
+class GlassTabBar extends StatefulWidget {
   final int index;
   final ValueChanged<int> onSelect;
   final List<GlassTabItem> items;
@@ -584,34 +584,97 @@ class GlassTabBar extends StatelessWidget {
   });
 
   @override
+  State<GlassTabBar> createState() => _GlassTabBarState();
+}
+
+/// The bar is both clickable and a scrubber: a horizontal swipe moves one
+/// destination per ~56 px, and a long-press followed by a drag does the same
+/// without accidentally triggering a tap. Pages stay in the shell's
+/// IndexedStack, so the gesture only changes the selected index.
+class _GlassTabBarState extends State<GlassTabBar> {
+  double? _dragStartX;
+  int _dragOrigin = 0;
+  int _dragTarget = 0;
+  bool _dragging = false;
+  static const double _step = 56;
+
+  @override
+  void initState() {
+    super.initState();
+    _dragTarget = widget.index;
+  }
+
+  @override
+  void didUpdateWidget(covariant GlassTabBar old) {
+    super.didUpdateWidget(old);
+    if (old.index != widget.index) _dragTarget = widget.index;
+  }
+
+  void _begin(double x) {
+    _dragStartX = x;
+    _dragOrigin = widget.index;
+    _dragTarget = widget.index;
+    _dragging = true;
+  }
+
+  void _move(double x) {
+    if (!_dragging || _dragStartX == null) return;
+    final steps = ((x - _dragStartX!) / _step).truncate();
+    final target = (_dragOrigin + steps).clamp(0, widget.items.length - 1);
+    if (target == _dragTarget) return;
+    _dragTarget = target;
+    HapticFeedback.selectionClick();
+    widget.onSelect(target);
+  }
+
+  void _end() {
+    _dragging = false;
+    _dragStartX = null;
+  }
+
+  @override
   Widget build(BuildContext context) {
     final bottom = MediaQuery.paddingOf(context).bottom;
     return Padding(
       padding: EdgeInsets.fromLTRB(18, 0, 18, bottom + 10),
-      child: GlassSurface(
-        radius: 30,
-        padding: const EdgeInsets.all(5),
-        margin: EdgeInsets.zero,
-        child: SizedBox(
-          height: 56,
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: _SpringLens(index: index, count: items.length),
-              ),
-              Row(
-                children: [
-                  for (var i = 0; i < items.length; i++)
-                    Expanded(
-                      child: _TabButton(
-                        item: items[i],
-                        selected: i == index,
-                        onTap: () => onSelect(i),
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onHorizontalDragStart: (d) => _begin(d.globalPosition.dx),
+        onHorizontalDragUpdate: (d) => _move(d.globalPosition.dx),
+        onHorizontalDragEnd: (_) => _end(),
+        onHorizontalDragCancel: _end,
+        onLongPressStart: (d) => _begin(d.globalPosition.dx),
+        onLongPressMoveUpdate: (d) => _move(d.globalPosition.dx),
+        onLongPressEnd: (_) => _end(),
+        onLongPressCancel: _end,
+        child: GlassSurface(
+          radius: 30,
+          padding: const EdgeInsets.all(5),
+          margin: EdgeInsets.zero,
+          child: SizedBox(
+            height: 56,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: _SpringLens(
+                    index: widget.index,
+                    count: widget.items.length,
+                  ),
+                ),
+                Row(
+                  children: [
+                    for (var i = 0; i < widget.items.length; i++)
+                      Expanded(
+                        child: _TabButton(
+                          item: widget.items[i],
+                          selected: i == widget.index,
+                          onTap: () => widget.onSelect(i),
+                        ),
                       ),
-                    ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       ),
