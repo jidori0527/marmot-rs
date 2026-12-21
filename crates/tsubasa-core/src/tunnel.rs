@@ -159,6 +159,32 @@ pub struct Tunnel {
 }
 
 impl Tunnel {
+    /// Ask the kernel for deep UDP queues. At 1 Gbps a default 128–208 KB
+    /// socket buffer holds only a few milliseconds of bursts; the tunnel
+    /// otherwise drops packets in the kernel before BBR/FEC can see them.
+    #[cfg(unix)]
+    fn tune_udp(sock: &UdpSocket) {
+        use std::os::fd::AsRawFd;
+        let size: libc::c_int = 4 * 1024 * 1024;
+        let len = std::mem::size_of_val(&size) as libc::socklen_t;
+        for opt in [libc::SO_RCVBUF, libc::SO_SNDBUF] {
+            // Ignore failures: the OS may cap the request, and the tunnel
+            // still works with the default size.
+            unsafe {
+                libc::setsockopt(
+                    sock.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    opt,
+                    &size as *const libc::c_int as *const libc::c_void,
+                    len,
+                );
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn tune_udp(_sock: &UdpSocket) {}
+
     /// QUIC-look handshake against a server started with `-look quic`; returns
     /// a tunnel sealed under the new session. No socket timeout is left set.
     pub fn connect_look(
@@ -182,6 +208,7 @@ impl Tunnel {
         timeout: Duration,
         paths: usize,
     ) -> Result<Tunnel, String> {
+        Self::tune_udp(&sock);
         let n = paths.clamp(1, MAX_PATHS);
         let tmpl = chrome_quic().map_err(|e| format!("chrome template: {e}"))?;
         let (mut hs, flight) =
@@ -243,6 +270,7 @@ impl Tunnel {
                 if s.connect(peer).is_err() {
                     continue;
                 }
+                Self::tune_udp(&s);
                 let _ = extra_path_handshake(&s, psk, sni, session.id(), i as u8, extra_wait);
                 s.set_read_timeout(None).ok();
                 s.set_nonblocking(true).ok();
@@ -452,21 +480,25 @@ impl Tunnel {
         let mut ips = Vec::new();
         let mut streams = Vec::new();
         let ms = wait.as_millis().min(60_000) as i32;
-        let mut fds: Vec<libc::pollfd> = self
-            .socks
-            .iter()
-            .map(|s| libc::pollfd {
+        let mut fds: [libc::pollfd; MAX_PATHS] = [libc::pollfd {
+            fd: -1,
+            events: 0,
+            revents: 0,
+        }; MAX_PATHS];
+        let count = self.socks.len().min(MAX_PATHS);
+        for (i, s) in self.socks.iter().take(count).enumerate() {
+            fds[i] = libc::pollfd {
                 fd: s.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
-            })
-            .collect();
-        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
+            };
+        }
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), count as libc::nfds_t, ms) };
         if rc <= 0 {
             return (ips, streams);
         }
         let mut buf = [0u8; 4096];
-        for (i, pfd) in fds.iter().enumerate() {
+        for (i, pfd) in fds.iter().take(count).enumerate() {
             if pfd.revents & libc::POLLIN == 0 {
                 continue;
             }
