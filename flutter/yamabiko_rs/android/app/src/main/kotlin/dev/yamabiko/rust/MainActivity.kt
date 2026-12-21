@@ -57,6 +57,7 @@ open class MainActivity : FlutterActivity() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
                 val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                Log.d("YamabikoRust", "download complete id=$id expected=$updateDownloadId")
                 if (id != updateDownloadId) return
                 installDownloaded(id)
             }
@@ -64,7 +65,7 @@ open class MainActivity : FlutterActivity() {
         updateReceiver = receiver
         val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
         if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
         } else {
             registerReceiver(receiver, filter)
         }
@@ -89,7 +90,8 @@ open class MainActivity : FlutterActivity() {
             val status = cur.getInt(cur.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
             if (status != DownloadManager.STATUS_SUCCESSFUL) return
         }
-        val uri = dm.getUriForDownloadedFile(id) ?: return
+        val uri = dm.getUriForDownloadedFile(id) ?: run { Log.e("YamabikoRust", "no uri for update"); return }
+        Log.d("YamabikoRust", "install uri=$uri")
         try {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
