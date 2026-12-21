@@ -88,6 +88,8 @@ class MainActivity : FlutterActivity() {
                         }.start()
                     }
                     "stats" -> result.success(RustTunnel.nativeStats())
+                    "flows" -> result.success(RustTunnel.nativeFlows())
+                    "decisions" -> result.success(RustTunnel.nativeDecisions())
                     "logs" -> result.success(RustTunnel.nativeLogs() ?: "")
                     "chnrouteInfo" -> result.success(RustTunnel.nativeChnrouteInfo() ?: "")
                     "countries" -> result.success(RustTunnel.nativeCountries() ?: "[]")

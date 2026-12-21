@@ -426,10 +426,10 @@ impl Tunnel {
     }
 
     /// Call once a round: keeps the NAT binding of an idle tunnel alive by
-    /// sending a KEEPALIVE on each path when nothing has gone out for a
-    /// second, and sends path reports every half second.
+    /// sending a KEEPALIVE on each path when nothing has gone out for 15
+    /// seconds, and sends path reports every half second.
     pub fn idle_tick(&mut self, _wait: Duration) {
-        if self.last_out.elapsed() >= Duration::from_secs(1) {
+        if self.last_out.elapsed() >= Duration::from_secs(15) {
             for i in 0..self.socks.len() {
                 self.send_keepalive_on(i);
             }
