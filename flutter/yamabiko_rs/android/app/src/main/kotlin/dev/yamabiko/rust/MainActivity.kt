@@ -177,6 +177,28 @@ open class MainActivity : FlutterActivity() {
                             )
                         }
                     }
+                    "switchVpn" -> {
+                        val server = call.argument<String>("server") ?: ""
+                        val password = call.argument<String>("password") ?: ""
+                        val sni = call.argument<String>("sni") ?: "www.cloudflare.com"
+                        val perAppMode = call.argument<String>("perAppMode") ?: "off"
+                        val perApp = ArrayList(call.argument<List<String>>("perApp") ?: emptyList())
+                        val split = call.argument<String>("split") ?: "rule"
+                        val tunAddr = call.argument<String>("tunAddr") ?: ""
+                        val domestic = call.argument<String>("domestic") ?: "cn"
+                        val paths = call.argument<Number>("paths")?.toInt() ?: 1
+                        val rules = call.argument<String>("rules") ?: ""
+                        if (server.isEmpty() || password.isEmpty()) {
+                            result.error("config", "server and password are required", null)
+                            return@setMethodCallHandler
+                        }
+                        result.success(
+                            startTunnel(
+                                server, password, sni, perAppMode, perApp, split, tunAddr,
+                                domestic, paths, rules, YamabikoRustVpnService.ACTION_SWITCH
+                            )
+                        )
+                    }
                     "stopVpn" -> {
                         startService(
                             Intent(this, YamabikoRustVpnService::class.java)
@@ -359,11 +381,13 @@ open class MainActivity : FlutterActivity() {
         tunAddr: String = "",
         domestic: String = "cn",
         paths: Int = 1,
-        rules: String = ""
+        rules: String = "",
+        action: String? = null
     ): Boolean {
         return try {
             startForegroundService(
                 Intent(this, YamabikoRustVpnService::class.java).apply {
+                    if (action != null) setAction(action)
                     putExtra("server", server)
                     putExtra("password", password)
                     putExtra("sni", sni)

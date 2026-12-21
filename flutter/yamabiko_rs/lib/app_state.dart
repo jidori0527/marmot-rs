@@ -1218,6 +1218,96 @@ class AppState extends ChangeNotifier {
     await start();
   }
 
+  /// Switch the active node without tearing down the VpnService/TUN: the
+  /// Android service restarts the Rust core on the same fd. Existing TCP
+  /// streams are reset by the new session, but the system VPN stays up.
+  Future<void> hotSwitch() async {
+    if (busy || !isConnected) return;
+    final node = activeNode;
+    if (node == null || node.server.isEmpty || node.password.isEmpty) return;
+    final baseServer = NodeConfig.normalizeServer(node.server);
+    if (baseServer == null) return;
+    busy = true;
+    connecting = true;
+    running = false;
+    lastError = '';
+    stats = null;
+    _lastAppBytes = {};
+    appBytes = const [];
+    _resetSpeed();
+    notifyListeners();
+    try {
+      var server = baseServer;
+      final hr = node.hopRange;
+      if (hr != null) {
+        server = node.serverAt(hr.$1 + _rng.nextInt(hr.$2 - hr.$1 + 1));
+      }
+      var tunAddr = node.tunAddr.trim();
+      if (ipv6Mode == 'tunnel' &&
+          !tunAddr.split(',').any((e) => e.contains(':'))) {
+        tunAddr = tunAddr.isEmpty
+            ? '10.9.0.2/24,fd09::2/64'
+            : '$tunAddr,fd09::2/64';
+      }
+      final ok = await _ch.invokeMethod<bool>('switchVpn', {
+        'server': server,
+        'password': node.password,
+        'sni': node.sni,
+        'tunAddr': tunAddr,
+        'domestic': domestic == 'none' ? '' : domestic,
+        'perAppMode': perAppMode,
+        'perApp': perAppMode == 'off' ? <String>[] : perApp,
+        'split': split == SplitMode.global ? 'global' : 'rule',
+        'paths': effectivePaths(node),
+        'rules': rulesWire,
+      });
+      if (ok == true) {
+        var up = false;
+        for (var i = 0; i < 120; i++) {
+          await Future.delayed(const Duration(milliseconds: 200));
+          try {
+            final raw = await _ch.invokeMethod<String>('stats') ?? '';
+            final st = RustStats.tryDecode(raw);
+            if (st != null) {
+              stats = st;
+              if (st.up) {
+                up = true;
+                break;
+              }
+              if (st.err.isNotEmpty) {
+                lastError = st.err;
+                break;
+              }
+            }
+          } catch (_) {}
+        }
+        if (up) {
+          running = true;
+          connecting = false;
+          since = DateTime.now();
+          _startTick();
+          notifyListeners();
+          return;
+        }
+        if (lastError.isEmpty) lastError = '切换超时（24 秒），请查看诊断日志';
+        _reportErrorOnce(lastError);
+      }
+      try {
+        await _ch.invokeMethod<bool>('stopVpn');
+      } catch (_) {}
+    } on PlatformException catch (e) {
+      lastError = e.message ?? e.code;
+      _reportErrorOnce(lastError);
+    } catch (e) {
+      lastError = '$e';
+      _reportErrorOnce(lastError);
+    } finally {
+      connecting = false;
+      busy = false;
+      notifyListeners();
+    }
+  }
+
   /// 家乡国家：可选代码表 + 当前国家登记的网段数，来自 Rust 核心。
   Future<void> loadDomesticInfo() async {
     try {
@@ -1572,7 +1662,7 @@ class AppState extends ChangeNotifier {
       switchingTo = activeNode?.name ?? '';
       notifyListeners();
       try {
-        await restart();
+        await hotSwitch();
       } finally {
         switchingTo = '';
         notifyListeners();

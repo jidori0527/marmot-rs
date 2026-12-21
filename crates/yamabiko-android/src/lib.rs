@@ -344,6 +344,7 @@ fn run_tun(
     domestic: &str,
     paths: usize,
     rules_text: &str,
+    fallback: &str,
     stop: Arc<AtomicBool>,
 ) {
     use std::time::Instant as StdInstant;
@@ -356,8 +357,8 @@ fn run_tun(
     let paths = paths.clamp(1, tsubasa_core::tunnel::MAX_PATHS);
     // UDP 15300 is sometimes black-holed for a few seconds (carrier Wi-Fi /
     // mobile handover, node restart, NAT dropping the first mapping). Try a
-    // fresh socket once before giving up: same server, same PSK, new source
-    // port. The full fallback to TCP/TLS is still a separate transport.
+    // fresh socket once before giving up; if the node is reachable through
+    // the local TCP/TLS relay, ride that instead of failing.
     let mut tunnel = None;
     let mut last_err = String::new();
     let mut target = server.to_string();
@@ -385,6 +386,32 @@ fn run_tun(
                 if attempt == 0 && e.contains("no answer") {
                     // A retry with a new UDP source port is cheap and often
                     // recovers from a transient NAT / node handshake drop.
+                    // Before scanning ports, try the TCP/TLS relay once: it
+                    // is the only path when the whole UDP range is filtered.
+                    if !fallback.is_empty() {
+                        log(&format!("handshake: UDP no answer, trying TLS fallback {fallback}"));
+                        if let Ok(fs) = UdpSocket::bind("0.0.0.0:0") {
+                            if fs.connect(fallback).is_ok() {
+                                match Tunnel::connect_look_paths(
+                                    fs,
+                                    psk,
+                                    sni,
+                                    Duration::from_secs(10),
+                                    1,
+                                ) {
+                                    Ok(t) => {
+                                        log("handshake: TLS fallback succeeded");
+                                        tunnel = Some(t);
+                                        break;
+                                    }
+                                    Err(fe) => {
+                                        log(&format!("handshake: TLS fallback failed: {fe}"));
+                                        last_err = fe;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // If the node's port is filtered, try its other ports too.
                     if let Some(alt) = scan_adjacent_port(server, psk, sni) {
                         log(&format!("handshake: no answer on {target}, trying {alt}"));
@@ -883,6 +910,7 @@ mod jni_api {
         domestic: JString,
         paths: jint,
         rules: JString,
+        fallback: JString,
     ) -> jlong {
         let server: String = env
             .get_string(&server)
@@ -905,6 +933,10 @@ mod jni_api {
             .get_string(&rules)
             .map(|s| s.into())
             .unwrap_or_default();
+        let fallback: String = env
+            .get_string(&fallback)
+            .map(|s| s.into())
+            .unwrap_or_default();
         let domestic: String = env
             .get_string(&domestic)
             .map(|s| s.into())
@@ -913,7 +945,8 @@ mod jni_api {
         let st = stop.clone();
         let join = std::thread::spawn(move || {
             run_tun(
-                fd, &server, &password, &sni, &split, &tun_addr, &domestic, paths.max(1) as usize, &rules, st,
+                fd, &server, &password, &sni, &split, &tun_addr, &domestic,
+                paths.max(1) as usize, &rules, &fallback, st,
             )
         });
         let h = Box::new(Session {

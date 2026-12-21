@@ -18,12 +18,16 @@ class YamabikoRustVpnService : VpnService() {
     private var handle: Long = 0
     private var ownerGen: Int = 0
     private val ownerNames = HashMap<Int, String>()
+    private var relay: LocalTlsRelay? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopTunnel()
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_SWITCH) {
+            return switchTunnel(intent)
         }
         if (handle != 0L) return START_STICKY
         val server = intent?.getStringExtra("server") ?: ""
@@ -115,7 +119,12 @@ class YamabikoRustVpnService : VpnService() {
             return START_NOT_STICKY
         }
         tun = pfd
-        handle = RustTunnel.nativeStart(pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules)
+        relay?.close()
+        relay = LocalTlsRelay(hostPort(server).first, 8443).also { it.start() }
+        val fallback = "127.0.0.1:${relay?.localPort ?: 0}"
+        handle = RustTunnel.nativeStart(
+            pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback
+        )
         if (handle == 0L) {
             stopTunnel()
             stopSelf()
@@ -125,6 +134,44 @@ class YamabikoRustVpnService : VpnService() {
         startOwnerLoop()
         VpnTileService.refresh()
         Log.i(TAG, "tunnel started handle=$handle fd=${pfd.fd}")
+        return START_STICKY
+    }
+
+    /** Reconnect the core on the same TUN while the VpnService (and the
+     *  system VPN interface) stays up. Existing TCP streams are reset by the
+     *  new session; new flows use the new server/settings without a VPN
+     *  permission round-trip. */
+    private fun switchTunnel(intent: Intent): Int {
+        val pfd = tun
+        if (handle == 0L || pfd == null) return START_NOT_STICKY
+        val server = intent.getStringExtra("server") ?: ""
+        val password = intent.getStringExtra("password") ?: ""
+        val sni = intent.getStringExtra("sni") ?: "www.cloudflare.com"
+        val split = intent.getStringExtra("split") ?: "rule"
+        val tunAddr = intent.getStringExtra("tunAddr") ?: ""
+        val domestic = intent.getStringExtra("domestic") ?: "cn"
+        val paths = intent.getIntExtra("paths", 1)
+        val rules = intent.getStringExtra("rules") ?: ""
+        if (server.isEmpty() || password.isEmpty()) return START_NOT_STICKY
+        Log.i(TAG, "switching tunnel on fd=${pfd.fd} server=$server")
+        RustTunnel.nativeStop(handle)
+        handle = 0L
+        isUp = false
+        relay?.close()
+        relay = LocalTlsRelay(hostPort(server).first, 8443).also { it.start() }
+        val fallback = "127.0.0.1:${relay?.localPort ?: 0}"
+        handle = RustTunnel.nativeStart(
+            pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback
+        )
+        if (handle == 0L) {
+            stopTunnel()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        isUp = true
+        startOwnerLoop()
+        VpnTileService.refresh()
+        Log.i(TAG, "tunnel switched handle=$handle")
         return START_STICKY
     }
 
@@ -226,6 +273,8 @@ class YamabikoRustVpnService : VpnService() {
         isUp = false
         ownerGen++
         ownerNames.clear()
+        relay?.close()
+        relay = null
         VpnTileService.refresh()
         if (handle != 0L) {
             RustTunnel.nativeStop(handle)
@@ -267,6 +316,7 @@ class YamabikoRustVpnService : VpnService() {
 
     companion object {
         const val ACTION_STOP = "dev.yamabiko.rust.STOP"
+        const val ACTION_SWITCH = "dev.yamabiko.rust.SWITCH"
         const val TAG = "YamabikoRust"
 
         /** Whether the service is holding a tunnel (read by the UI through the channel). */

@@ -1,4 +1,4 @@
-# 功能对照：trial 2.9.26 → yamabiko-rs 0.5.0
+# 功能对照：trial 2.9.26 → yamabiko-rs 0.6.0
 
 对照基准是 trial（`mobile/trial`，Flutter + Go 内核）的页面与设置项。状态：
 
@@ -17,7 +17,7 @@
 | 功能 | 状态 | 备注 |
 |---|---|---|
 | 状态卡片：状态 pill / 旗帜+主机 / 质量 chip / 圆形开关 / 运行时长 / 节点 | ✅ | 质量来自流层 RTT（≤80 优秀 / ≤150 良好 / ≤250 普通 / 更差） |
-| 切换节点时的「正在切换到…」banner | ⚠️ | v0.3.6：改节点后自动「停→连」并在顶部显示切换条；仍不是不断流的热切换 |
+| 切换节点时的「正在切换到…」banner | ⚠️ | v0.6.0：改节点时服务线程重启 Rust 核心并复用同一 TUN/VpnService，不再拆掉 VPN 接口；旧 TCP 流仍重置（不是流级迁移） |
 | 发现新版本 banner（点击更新） | ✅ | v0.4.0：启动时静默查 GitHub Release，落后则在仪表盘顶部显示「发现新版本」卡，点击打开 Release 页 |
 | 无节点卡片 | ✅ | 点卡片跳到代理 tab |
 | 错误卡片 + 查看核心日志 | ✅ | |
@@ -82,7 +82,7 @@
 - DNS 规则台、names.probe（按地址自动拉规则包）
 - 流量账本的按小时 / 按域名 / 按应用统计（按小时、按域名已做；应用排行见 0.5.0，TCP + UDP/QUIC）
 - 逐跳丢包（hops）与 delivered 包计数
-- 节点热切换（不断线切换节点）
+- 节点热切换的流级迁移（当前是 TUN 级快速切换）
 - 应用内更新下载/安装
 
 ## 0.2.6 新增（同步上游 300.07 流层修复）
@@ -101,7 +101,7 @@
 - **IP 归属查询**：设置 → 流量·IP 归属查询（`ip_lookup_page.dart`，v0.4.13 起 ipwho.is HTTPS，留空查当前出口）。
 - **协议级延迟探测**：`tsubasa-core/src/probe.rs::look_rtt`（Chrome QUIC-look 握手，1.8 s 超时）；JNI `nativeProbe`；代理页标题栏测速按钮并行探测全部节点，每行显示 ms / 超时。
 - **验证（MuMu，v0.2.5）**：`cargo test` 27 通过（tsubasa-core 25 + yamabiko-android 2）；规则包日志 352,694 条 / 解析 94 ms；手工规则 example.com 精确=直连时 `direct=1 sfx=0` 且 example.com 载入；`www.apple.com`（规则包 direct 后缀）载入且 direct=1；paths=4 仪表盘 4/4 活跃；域名查询 `www.apple.com → 直连（命中规则）`；流量账本今日有累计；IP 查询显示出口归属；延迟探测显示 240 ms / 465 ms。
-- **仍未做**：通道（lanes）、DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、per-hop loss / delivered、热切换。
+- **仍未做**：通道（lanes）、DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、per-hop loss / delivered、TCP/TLS 通用回退（当前为自有 relay 方案）、通道。
 
 
 ## 0.2.4 新增（同步上游 300.04 / 300.05 到 Rust 重写）
