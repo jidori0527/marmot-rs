@@ -1525,7 +1525,7 @@ class AppState extends ChangeNotifier {
         // play icon while the tunnel was still connecting (so another tap
         // was ignored). Stay in “连接中” until S_UP or an error appears.
         var up = false;
-        for (var i = 0; i < 100; i++) {
+        for (var i = 0; i < 120; i++) {
           await Future.delayed(const Duration(milliseconds: 200));
           try {
             final raw = await _ch.invokeMethod<String>('stats') ?? '';
@@ -1549,7 +1549,7 @@ class AppState extends ChangeNotifier {
           _startTick();
         } else {
           if (lastError.isEmpty) {
-            lastError = '连接超时（20 秒），请查看诊断日志';
+            lastError = '连接超时（24 秒），请查看诊断日志';
           }
           try {
             await _ch.invokeMethod<bool>('stopVpn');

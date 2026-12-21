@@ -301,25 +301,48 @@ fn run_tun(
 
     reset_stats();
     let psk = tsubasa_core::crypto::derive_psk(password.as_bytes());
-    let sock = match UdpSocket::bind("0.0.0.0:0") {
-        Ok(s) => s,
-        Err(e) => {
-            log(&format!("bind: {e}"));
-            set_err(format!("bind: {e}"));
-            return;
-        }
-    };
-    if let Err(e) = sock.connect(server) {
-        log(&format!("connect {server}: {e}"));
-        set_err(format!("connect: {e}"));
-        return;
-    }
     let paths = paths.clamp(1, tsubasa_core::tunnel::MAX_PATHS);
-    let mut tunnel = match Tunnel::connect_look_paths(sock, psk, sni, Duration::from_secs(15), paths) {
-        Ok(t) => t,
-        Err(e) => {
-            log(&format!("handshake: {e}"));
-            set_err(format!("handshake: {e}"));
+    // UDP 15300 is sometimes black-holed for a few seconds (carrier Wi-Fi /
+    // mobile handover, node restart, NAT dropping the first mapping). Try a
+    // fresh socket once before giving up: same server, same PSK, new source
+    // port. The full fallback to TCP/TLS is still a separate transport.
+    let mut tunnel = None;
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        let sock = match UdpSocket::bind("0.0.0.0:0") {
+            Ok(s) => s,
+            Err(e) => {
+                last_err = format!("bind: {e}");
+                break;
+            }
+        };
+        if let Err(e) = sock.connect(server) {
+            last_err = format!("connect: {e}");
+            break;
+        }
+        let wait = if attempt == 0 { 8 } else { 10 };
+        match Tunnel::connect_look_paths(sock, psk, sni, Duration::from_secs(wait), paths) {
+            Ok(t) => {
+                tunnel = Some(t);
+                break;
+            }
+            Err(e) => {
+                last_err = e.clone();
+                log(&format!("handshake attempt {}: {e}", attempt + 1));
+                if attempt == 0 && e.contains("no answer") {
+                    // A retry with a new UDP source port is cheap and often
+                    // recovers from a transient NAT / node handshake drop.
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    let mut tunnel = match tunnel {
+        Some(t) => t,
+        None => {
+            log(&format!("handshake: {last_err}"));
+            set_err(format!("handshake: {last_err}"));
             return;
         }
     };

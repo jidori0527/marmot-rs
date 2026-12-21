@@ -70,7 +70,11 @@ class _RunPageState extends State<RunPage> {
                       _NoNodeCard(onTap: widget.onOpenSettings)
                     else ...[
                       _StatusCard(s: s, node: node),
-                      if (err.isNotEmpty) _ErrorCard(text: err),
+                      if (err.isNotEmpty)
+                        _ErrorCard(
+                          text: _friendlyError(err),
+                          onRetry: () => s.start(),
+                        ),
                       _SpeedCard(s: s),
                       _SpeedTestCard(s: s),
                       const _OutboundCard(),
@@ -445,9 +449,18 @@ String _fmtDuration(Duration d) {
 
 /// The last start error and the way into the core's log, shown under the
 /// status card.
+String _friendlyError(String raw) {
+  if (raw.contains('look handshake: no answer')) {
+    return '节点没有响应：QUIC 握手超时。可能是网络屏蔽 UDP、节点地址或密码不匹配；已自动重试一次。';
+  }
+  if (raw.contains('handshake')) return '节点握手失败：$raw';
+  return raw;
+}
+
 class _ErrorCard extends StatelessWidget {
   final String text;
-  const _ErrorCard({required this.text});
+  final VoidCallback onRetry;
+  const _ErrorCard({required this.text, required this.onRetry});
 
   @override
   Widget build(BuildContext context) {
@@ -477,12 +490,24 @@ class _ErrorCard extends StatelessWidget {
             ),
           ),
           TextButton(
+            onPressed: onRetry,
+            style: TextButton.styleFrom(
+              minimumSize: const Size(40, 32),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+            ),
+            child: const Text('重试'),
+          ),
+          TextButton(
             onPressed: () {
               Navigator.of(
                 context,
               ).push(MaterialPageRoute<void>(builder: (_) => const LogsPage()));
             },
-            child: const Text('查看核心日志'),
+            style: TextButton.styleFrom(
+              minimumSize: const Size(40, 32),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+            ),
+            child: const Text('日志'),
           ),
         ],
       ),
