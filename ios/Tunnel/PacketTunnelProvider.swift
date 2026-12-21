@@ -26,12 +26,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       let ready = ym_wait_ready(25000)
       if ready != 1 {
         let why = ready == 0 ? "连接超时" : String(cString: ym_error())
-        _ = ym_stop()
+        ym_stop()
         completionHandler(NSError(domain: "marmot", code: 3, userInfo: [NSLocalizedDescriptionKey: why]))
         return
       }
       self.applySettings { error in
-        if let error { _ = ym_stop(); completionHandler(error); return }
+        if let error { ym_stop(); completionHandler(error); return }
         self.reading = true
         self.readLoop()
         self.startOutLoop()
@@ -75,7 +75,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       for _ in 0..<64 {
         let n = ym_take(buf, 65535)
         if n <= 0 { break }
-        packets.append(Data(bytes: buf, count: n))
+        packets.append(Data(bytes: buf, count: Int(n)))
       }
       if !packets.isEmpty {
         self.packetFlow.writePackets(packets, withProtocols: Array(repeating: NSNumber(value: AF_INET), count: packets.count))
@@ -88,7 +88,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
     reading = false
     outTimer?.cancel(); outTimer = nil
-    _ = ym_stop()
+    ym_stop()
     completionHandler()
   }
 
