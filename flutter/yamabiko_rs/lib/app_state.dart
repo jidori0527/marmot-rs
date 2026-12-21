@@ -15,6 +15,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'custom_rule_sets.dart';
+
 enum SplitMode { rule, global }
 
 final Random _rng = Random();
@@ -435,6 +437,15 @@ class AppState extends ChangeNotifier {
   String ipv6Mode = 'block';
   // 域名规则 / IP-CIDR 规则: checked before the home-country set.
   List<NameRule> nameRules = [];
+  // ---- 分流: 自定义规则集 (Bettbox-style URL rule sets) ----
+  late final CustomRuleSetStore customSets = CustomRuleSetStore(
+    format: RuleFormat.wire,
+    filesDir: appFilesDir,
+    notify: notifyListeners,
+    onChanged: () async {
+      if (isConnected) await restart();
+    },
+  );
 
   // 规则包 (the ten lists at dl.1122275.xyz/rules, downloaded to the app's
   // files dir and loaded by the core through an `@path` line).
@@ -568,6 +579,8 @@ class AppState extends ChangeNotifier {
         }
       } catch (_) {}
     }
+    await customSets.load();
+    unawaited(customSets.autoRefresh());
     perAppMode = sp.getString('per_app_mode') ?? 'off';
     perApp = sp.getStringList('per_app') ?? [];
     subUrl = sp.getString('sub_url') ?? '';
@@ -674,6 +687,7 @@ class AppState extends ChangeNotifier {
   /// ending with an `@<path>` line for the downloaded rules pack if present.
   String get rulesWire {
     final lines = nameRules.map((r) => r.wire).toList();
+    lines.addAll(customSets.wirePaths());
     if (rulesPackPath.isNotEmpty && File(rulesPackPath).existsSync()) {
       lines.add('@$rulesPackPath');
     }
