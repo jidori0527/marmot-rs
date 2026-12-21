@@ -20,7 +20,9 @@ jobs:
           cp target/aarch64-apple-ios/release/libyamabiko_ios.a ios/Rust/libyamabiko_ios.a
       - name: XcodeGen
         run: |
-          brew install xcodegen
+          curl -L -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
+          export PATH="$RUNNER_TEMP/xcodegen/xcodegen/bin:$PATH"
           cd ios && xcodegen generate
       - name: Archive
         run: |
