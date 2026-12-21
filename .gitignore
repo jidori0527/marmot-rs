@@ -8,3 +8,5 @@ android/app/src/main/jniLibs/
 ios/Rust/*.a
 ios/*.xcodeproj
 ios/build/
+_dl*/
+*.ipa
