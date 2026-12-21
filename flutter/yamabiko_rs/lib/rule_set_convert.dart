@@ -1,10 +1,34 @@
 // Pure Dart converter: a downloaded rule-set body -> the line format the
 // yamabiko cores read.  Kept free of Flutter / shared_preferences so it can be
-// unit-tested with the plain Dart SDK (see rule_set_convert_test.dart).
+// unit-tested with the plain Dart SDK (see test/rule_set_convert_test.dart).
 
 import 'dart:convert';
 
 enum RuleFormat { clash, wire }
+
+/// Rule kinds the two yamabiko cores do not take: they are dropped whole so a
+/// name inside them (PROCESS-NAME,game.exe) is never mistaken for a domain.
+const _unsupportedRuleKinds = {
+  'PROCESS-NAME',
+  'PROCESS-PATH',
+  'IP-ASN',
+  'IP-CIDR6',
+  'RULE-SET',
+  'DOMAIN-REGEX',
+  'URL-REGEX',
+  'GEOSITE',
+  'GEOIP',
+  'MATCH',
+};
+
+/// One entry of a rule set, independent of its verdict / on-off state.
+class RuleEntry {
+  final String kind; // suffix | exact | keyword | cidr
+  final String value;
+  final String key; // canonical 'kind|value'
+
+  const RuleEntry({required this.kind, required this.value, required this.key});
+}
 
 bool _validIPv4Cidr(String v) {
   final parts = v.split('/');
@@ -20,25 +44,23 @@ bool _validIPv4Cidr(String v) {
   return true;
 }
 
-/// [behavior] is 'domain' or 'ipcidr'; [verdict] is 'direct' / 'proxy' /
-/// 'block'.  Supported input: YAML `payload:` lists (`+.example.com`, quoted
-/// domains), Clash text lists (`DOMAIN-SUFFIX,`, `DOMAIN,`, `DOMAIN-KEYWORD,`,
+/// Read every usable entry of [body] for [behavior] ('domain' or 'ipcidr'),
+/// in the same classification [convertRuleSet] uses.  Turned-off entries are
+/// included: the caller decides what to do with them.
+///
+/// Supported input: YAML `payload:` lists (`+.example.com`, quoted domains),
+/// Clash text lists (`DOMAIN-SUFFIX,`, `DOMAIN,`, `DOMAIN-KEYWORD,`,
 /// `IP-CIDR,`), dnsmasq `server=/.../`, plain domains and bare IPv4 CIDRs.
 /// Lines of other kinds (IP-CIDR6, PROCESS-NAME, IP-ASN, ...) are skipped.
-List<String> convertRuleSet(
-  String body, {
-  required String behavior,
-  required String verdict,
-  required RuleFormat format,
-  Set<String> disabled = const {},
-}) {
-  final out = <String>[];
+List<RuleEntry> parseRuleSetEntries(String body, {required String behavior}) {
+  final out = <RuleEntry>[];
   final seen = <String>{};
   for (final raw in const LineSplitter().convert(body)) {
     var line = raw.trim();
     if (line.isEmpty || line == 'payload:') continue;
-    if (line.startsWith('#') || line.startsWith('//') || line.startsWith(';'))
+    if (line.startsWith('#') || line.startsWith('//') || line.startsWith(';')) {
       continue;
+    }
     final comment = line.indexOf(' #');
     if (comment >= 0) line = line.substring(0, comment).trim();
     if (line.startsWith('- ')) line = line.substring(2).trim();
@@ -53,17 +75,7 @@ List<String> convertRuleSet(
     if (comma.length >= 2) {
       final head = comma[0].trim().toUpperCase();
       value = comma[1].trim();
-      if (head == 'PROCESS-NAME' ||
-          head == 'PROCESS-PATH' ||
-          head == 'IP-ASN' ||
-          head == 'RULE-SET' ||
-          head == 'DOMAIN-REGEX' ||
-          head == 'URL-REGEX' ||
-          head == 'GEOSITE' ||
-          head == 'GEOIP' ||
-          head == 'MATCH') {
-        continue; // rule kinds the two cores do not take
-      }
+      if (_unsupportedRuleKinds.contains(head)) continue;
       if (head == 'DOMAIN-SUFFIX') kind = 'suffix';
       if (head == 'DOMAIN' || head == 'FULL') kind = 'exact';
       if (head == 'DOMAIN-KEYWORD') kind = 'keyword';
@@ -96,23 +108,41 @@ List<String> convertRuleSet(
     value = value.toLowerCase().trim();
     if (kind == 'cidr') {
       if (behavior != 'ipcidr') continue; // domain sets drop CIDR lines
-      if (!_validIPv4Cidr(value)) continue; // IPv6 / malformed networks skipped
+      if (!_validIPv4Cidr(value)) continue; // IPv6 / malformed skipped
     } else if (behavior == 'ipcidr') {
       continue; // ipcidr sets drop domain lines
     }
+    final key = '$kind|$value';
+    if (!seen.add(key)) continue;
+    out.add(RuleEntry(kind: kind, value: value, key: key));
+    if (out.length >= 200000) break;
+  }
+  return out;
+}
+
+/// Lines in the format the selected core reads.  [disabled] holds canonical
+/// `kind|value` keys (`RuleEntry.key`) that are left out.
+List<String> convertRuleSet(
+  String body, {
+  required String behavior,
+  required String verdict,
+  required RuleFormat format,
+  Set<String> disabled = const {},
+}) {
+  final out = <String>[];
+  for (final e in parseRuleSetEntries(body, behavior: behavior)) {
+    if (disabled.contains(e.key)) continue;
     final wire = format == RuleFormat.clash
-        ? switch (kind) {
-            'suffix' => 'DOMAIN-SUFFIX,$value',
-            'exact' => 'DOMAIN,$value',
-            'keyword' => 'DOMAIN-KEYWORD,$value',
-            'cidr' => 'IP-CIDR,$value',
+        ? switch (e.kind) {
+            'suffix' => 'DOMAIN-SUFFIX,${e.value}',
+            'exact' => 'DOMAIN,${e.value}',
+            'keyword' => 'DOMAIN-KEYWORD,${e.value}',
+            'cidr' => 'IP-CIDR,${e.value}',
             _ => '',
           }
-        : '$kind|$value|$verdict';
-    if (wire.isEmpty || !seen.add(wire)) continue;
-    if (disabled.contains('$kind|$value')) continue;
+        : '${e.kind}|${e.value}|$verdict';
+    if (wire.isEmpty) continue;
     out.add(wire);
-    if (out.length >= 200000) break;
   }
   return out;
 }

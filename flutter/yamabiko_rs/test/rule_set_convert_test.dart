@@ -111,4 +111,22 @@ server=/local.test/114.114.114.114
     );
     expect(out.any((l) => l.contains('example.com')), isFalse);
   });
+
+  test('parseRuleSetEntries keeps every entry regardless of disabled', () {
+    final entries = parseRuleSetEntries(yaml, behavior: 'domain');
+    expect(entries.map((e) => e.key), [
+      'suffix|example.com',
+      'exact|www.example.org',
+      'exact|ads.tracker',
+    ]);
+    // A disabled key is still in the entry list; only convertRuleSet filters it.
+    final out = convertRuleSet(
+      yaml,
+      behavior: 'domain',
+      verdict: 'direct',
+      format: RuleFormat.wire,
+      disabled: const {'suffix|example.com'},
+    );
+    expect(out.any((l) => l.startsWith('suffix|example.com')), isFalse);
+  });
 }
