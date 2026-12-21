@@ -449,6 +449,7 @@ class AppState extends ChangeNotifier {
   // Nodes.
   final List<NodeConfig> nodes = [];
   String activeNodeId = '';
+  String switchingTo = ''; // node name while a 正在切换 banner is up
   final Map<String, int> latency = {}; // server → ms of a look-handshake probe
 
   NodeConfig? get activeNode {
@@ -1181,9 +1182,20 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> selectNode(String id) async {
+    if (id == activeNodeId) return;
     activeNodeId = id;
     await _persistNodes();
     notifyListeners();
+    if (isConnected) {
+      switchingTo = activeNode?.name ?? '';
+      notifyListeners();
+      try {
+        await restart();
+      } finally {
+        switchingTo = '';
+        notifyListeners();
+      }
+    }
   }
 
   /// One QUIC-look handshake to every node's server (protocol-level probe,

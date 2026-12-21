@@ -469,7 +469,7 @@ fn run_tun(
         let wait_ms = if net.flows() > 0 || fetch_job.is_some() {
             10
         } else {
-            250
+            1000
         };
         let mut fds: Vec<libc::pollfd> = Vec::with_capacity(1 + tunnel.path_count());
         fds.push(libc::pollfd {

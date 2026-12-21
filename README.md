@@ -29,8 +29,8 @@
   - [x] PQ 混合握手：ML-KEM-768 + X25519 一轮完成（`hybrid.rs`，含 Rust 版 responder）
   - [x] QUIC look：Chrome ClientHello 模板、QUIC Initial 飞行（chaff 帧）、握手包、短头数据包整形（`mimic/`）
         —— 已连生产环境实测：look 握手成功、3/3 ICMP（10.9.0.1 与 1.1.1.1 都通，8.7–9 ms）
-  - [x] FEC 帧解码（FecData 内层解包；repair 忽略 / 未做恢复）
-  - [ ] FEC 恢复（GF(256) 条纹、repair、NACK/HARQ）
+  - [x] FEC 帧解码（FecData 内层解包；恢复见下）
+  - [x] FEC 恢复（GF(256) 条纹、repair、NACK/HARQ）
   - [x] STREAM 流层（`stream/`，约 5.7k 行 Rust）：wire 帧编解码、rangeset、bytequeue、tally/arrivals、bbr 拥塞控制、GF(256) FEC、stripe 修复调度、stream 收发/流控、conn 主循环、careful resume
         —— 已端到端验证：HTTP GET 200/301；200 KB echo 往返 MATCH（51 ms）；
         经 1/9 丢包 UDP 代理仍 MATCH（repairs 53 sent / rebuilt 15）
@@ -39,13 +39,14 @@
   - [ ] 上游其余：域名规则 desk（DNS/SNI 嗅探）、DoH、探测（names.probe）、按地址拉取的规则包 / IP-CIDR 路由、-client-to-client
   - [x] v0.2.5 续做：多路径 N 轨道（paths=4 实测 4/4 活跃）；首包嗅探（TLS SNI / HTTP Host / DNS-over-TCP）+ 显式域名/IP-CIDR 规则（直连/隧道/拦截）；规则包 10 列表下载与解析（`files/rules_pack.txt`，352,694 条 / 94 ms）；域名查询；流量账本（今日/7天/30天 + 直连）；IP 归属查询；QUIC-look 协议级延迟探测
   - [x] v0.2.6：同步上游 300.07 流层修复 —— 报告按计数说「整条都在」时也确认各包所载（STREAM 字节 / 流结束），关闭的流不再被连接一直保留（`stripe_count`，回归测试 `stripe_held_by_count_acknowledges_what_it_carried`）
+  - [x] v0.3.6：切换节点自动「停→连」并在仪表盘显示「正在切换到…」；后台空闲 poll 250ms→1000ms 降唤醒；折线图加 RepaintBoundary 降重绘；对齐 trial 2.9.22
   - [x] v0.3.5：应用内「下载更新」（GitHub Release APK → DownloadManager 通知安装，`downloadApk` 通道）；
   - [x] v0.3.4：新节点默认 4 路多路径；多路径轨道卡按配置路径数补齐（缺的显示「未建立」），不再只显示 1 条；
   - [x] v0.3.3：FEC 改 ARM64 NEON / x86_64 SSSE3 nibble 查表（k=64 28 次 repair 1.16ms→0.19ms，约 6×；含随机尾部回归测试）；TUN 批量读上限 128；后台空闲 poll 恢复 250ms，后台只降统计/JSON 频率、数据面全速；
   - [x] v0.3.2：Flutter 退后台停轮询并通知核心（native 空闲 poll 250ms→1s、统计 5s→30s、JSON 500ms→2s）；
   - [x] v0.3.1：新增本次按域名流量（`hosts_json`，前缀嗅探域名或地址）；
   - [x] v0.3.0：速度 —— smoltcp `SOCK_BUF` 64 KB→512 KB（单流窗口 8 倍）、TUN 非阻塞批量读（最多 64 包/轮）、每轮少一次 pollfd 分配、GF(256) 乘法表（修 FEC 约 1.5×）、空闲 poll 250ms；省电 —— 后台停 500ms 统计轮询、空闲 keepalive 1s→15s；分流页补「最近判定」「实时连接」（核心 `flow_json` / `decisions_json`，JNI `nativeFlows` / `nativeDecisions`）
-  - [ ] 仍未做：通道（lanes）、DoH/names.probe、按地址自动拉规则包、-client-to-client、逐跳丢包、热切换、应用内安装更新、按域名/应用排行
+  - [ ] 仍未做：通道（lanes）、DoH/names.probe、按地址自动拉规则包、-client-to-client、逐跳丢包、按域名/应用持久排行
   - [ ] 多路径核心（paths / PORTS / 端口跳跃切换 / pathSet）
 - **M2 Android**（`crates/yamabiko-android` + `android/`）
   - [x] 数据面：`tunnel.rs`（look 握手 + IP-in-DATA + keepalive）、CLI `--tunnel`
