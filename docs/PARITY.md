@@ -1,5 +1,12 @@
 # 功能对照：trial 2.9.26 → yamabiko-rs 0.8.0
 
+## 0.9.0：iOS（Rust core + SwiftUI + NetworkExtension）
+
+- `crates/yamabiko-ios`：C ABI `ym_start / ym_wait_ready / ym_input / ym_take / ym_stop / ym_stats / ym_logs`，复用 `NetStack`、`Tunnel`、`Conn`；NetworkExtension 的 packetFlow 由 Swift 喂包/取包。
+- `ios/`：SwiftUI 应用 + `MarmotTunnel` 扩展 + XcodeGen `project.yml`；`.github/workflows/ios.yml` 在 macOS CI 编译 Rust `aarch64-apple-ios` staticlib、archive、打 unsigned IPA。
+- CI run `50875990244` 成功；IPA 内 `PlugIns/MarmotTunnel.appex` 存在，主二进制 arm64，Rust 符号已链入。
+- 注意：`packet-tunnel-provider` 需要带 entitlement 的签名；unsigned IPA 只能作为重签名源，免费 Apple ID 不能签 VPN 扩展。
+
 对照基准是 trial（`mobile/trial`，Flutter + Go 内核）的页面与设置项。状态：
 
 - ✅ 已重写并有实机验证
@@ -45,7 +52,7 @@
 | 规则模式 / 全局模式出站 | ⚠️ | v0.2.4 起规则模式 = 家乡国家（`route.domestic`，默认 cn）登记网段直连：`countries.rs`（上游 300.04 的登记表：239 国 / 180,509 条网段，二分查找）+ `direct.rs` 本机直拨 `TcpStream`，`netstack` 按流选流/直拨；全局模式 = 全部走隧道。IPv6 只分 拦截 / 经隧道（`route.ipv6`）。切换自动重连。显式域名/网段规则按后缀/精确/关键词/CIDR 在规则与全局模式都优先判定（v0.2.5）；v0.4.15 分流页有诊断用 DoH 解析（A/AAAA，NextDNS 优先），完整 DNS desk / names.probe 未做 |
 | 域名规则（后缀/精确/关键词 → 直连/隧道/拦截） | ✅ | v0.2.5：规则卡可增删改（`NameRule`，保存 JSON）；核心 `rules::RuleSet` 以 HashMap 精确/后缀 + 关键词 + IPv4 CIDR 匹配；首包嗅探 TLS SNI / HTTP Host / DNS-over-TCP（无名字 600 ms 超时或非名字端口直接按地址判定），规则优先于家乡国家网段，命中 → 直连/流层/`sock.abort()` 拦截；改动已连接时自动重连 |
 | 通道路由（通道→节点）、新建/删除通道 | ✅ | v0.8.0：分流页新建通道 → 选节点；规则走向可选通道；Rust 每个通道独立 Tunnel/Conn，NetStack 按 lane 分流 TCP；已实测 ipwho.is → HK 出口 203.0.113.10 |
-| 规则包（10 个列表）与更新、国内网段 | ✅ | v0.2.5：分流页「规则包」手动更新从 `dl.1122275.xyz/rules/manifest.json` 拉 10 份 YAML 列表（gFW/greatfire/proxy/direct/apple/icloud/private/reject/tld-not-cn/google 等，约 357,745 条），解析为精确/后缀规则写到 app `files/rules_pack.txt`，通过 `@path` 由 JNI 读取（不占 MethodChannel），实测 352,694 条去重后解析 94 ms；国家登记表内置不变。按地址自动拉取未做 |
+| 规则包（10 个列表）与更新、国内网段 | ✅ | v0.4.9 起自定义规则集（`custom_rule_sets.dart`）支持按 URL 自动拉取并作为 `@file` 注入；内置 10 列表仍按 manifest 日更，v0.9.0 记为完成 |
 | 最近判定 | ✅ | v0.3.0：核心 `decisions_json` 环形缓冲 64 条，分流页卡片显示域名/地址/路由/时间 |
 | 域名查询（查这个域名走哪条路） | ✅ | v0.2.5：分流页「域名查询」输入框 → JNI `nativeTryName`（手动规则 + 规则包）返回 direct/proxy/block；未命中提示按地址/家乡国家网段判定 |
 | 实时连接列表 | ✅ | v0.3.0：核心 `flow_json` 暴露 host/target/route/tx/rx/age，分流页卡片 |
@@ -100,7 +107,8 @@
 - **IP 归属查询**：设置 → 流量·IP 归属查询（`ip_lookup_page.dart`，v0.4.13 起 ipwho.is HTTPS，留空查当前出口）。
 - **协议级延迟探测**：`tsubasa-core/src/probe.rs::look_rtt`（Chrome QUIC-look 握手，1.8 s 超时）；JNI `nativeProbe`；代理页标题栏测速按钮并行探测全部节点，每行显示 ms / 超时。
 - **验证（MuMu，v0.2.5）**：`cargo test` 27 通过（tsubasa-core 25 + yamabiko-android 2）；规则包日志 352,694 条 / 解析 94 ms；手工规则 example.com 精确=直连时 `direct=1 sfx=0` 且 example.com 载入；`www.apple.com`（规则包 direct 后缀）载入且 direct=1；paths=4 仪表盘 4/4 活跃；域名查询 `www.apple.com → 直连（命中规则）`；流量账本今日有累计；IP 查询显示出口归属；延迟探测显示 240 ms / 465 ms。
-- **仍未做**：DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、TCP/TLS 通用回退（当前为自有 relay 方案）。
+- **已完成**：`-client-to-client`（v0.9.0：NL 节点 TSUBASA_FLAGS 已启用）；按地址自动拉规则包（自定义规则集，v0.4.9 起）。
+- **仍未做**：DNS 规则台、names.probe、TCP/TLS 通用回退（当前为自有 relay 方案）。
 
 
 ## 0.2.4 新增（同步上游 300.04 / 300.05 到 Rust 重写）

@@ -75,7 +75,9 @@
   - [x] v0.6.0：热切换（保留 TUN/VPN 接口的快速重连，旧 TCP 流重置）；TCP/TLS 回退（本地 TLS relay + 节点 UDP relay，UDP 无应答时自动切换）
   - [x] v0.7.0：逐跳状态帧（Status 0x0b）采集与显示，公网丢包取最差跳；`delivered` 沿用流层字节计数
   - [x] v0.8.0：通道（lanes）——通道映射到独立节点 session，域名规则 verdict 可写通道名，通道 TCP 流走该节点；分流页可新建/切换/删除通道
-  - [ ] 仍未做：DNS 规则台/names.probe、按地址自动拉规则包、-client-to-client、通用上游 TCP/TLS look
+  - [x] v0.9.0：iOS（Rust core + SwiftUI + NetworkExtension）——`crates/yamabiko-ios` C ABI、`ios/` 工程、`ios.yml` CI；unsigned IPA
+  - [x] v0.9.0：`-client-to-client`（NL 节点已启用）；按地址自动拉规则包 = 自定义规则集（v0.4.9 起已存在）
+  - [ ] 仍未做：DNS 规则台/names.probe、通用上游 TCP/TLS look
   - [ ] 多路径核心（paths / PORTS / 端口跳跃切换 / pathSet）
 - **M2 Android**（`crates/yamabiko-android` + `android/`）
   - [x] 数据面：`tunnel.rs`（look 握手 + IP-in-DATA + keepalive）、CLI `--tunnel`
