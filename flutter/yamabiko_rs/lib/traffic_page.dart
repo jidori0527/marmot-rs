@@ -32,6 +32,7 @@ class TrafficPage extends StatelessWidget {
                     _SpeedCard(s: s),
                     _BreakdownCard(s: s),
                     _LedgerCard(s: s),
+                    _HostLedgerCard(s: s),
                   ],
                 ),
               ),
@@ -119,13 +120,15 @@ class _SpeedCard extends StatelessWidget {
           SizedBox(
             height: 72,
             width: double.infinity,
-            child: CustomPaint(
-              painter: _SparkPainter(
-                down: s.downHistory,
-                up: s.upHistory,
-                downColor: accent,
-                upColor: upColor,
-                grid: YamabikoColors.muted(context).withValues(alpha: 0.25),
+            child: RepaintBoundary(
+              child: CustomPaint(
+                painter: _SparkPainter(
+                  down: s.downHistory,
+                  up: s.upHistory,
+                  downColor: accent,
+                  upColor: upColor,
+                  grid: YamabikoColors.muted(context).withValues(alpha: 0.25),
+                ),
               ),
             ),
           ),
@@ -405,6 +408,72 @@ class _LedgerCard extends StatelessWidget {
               color: YamabikoColors.muted(context),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HostLedgerCard extends StatelessWidget {
+  final AppState s;
+  const _HostLedgerCard({required this.s});
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = s.topHosts(8);
+    final total = rows.fold<int>(0, (a, e) => a + e.value[0] + e.value[1]);
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionHeader('今日域名排行', trailing: '按域名 · 持久'),
+          const SizedBox(height: 10),
+          if (rows.isEmpty)
+            Text(
+              '连接后按域名累计，重启后仍保留今天的排行',
+              style: TextStyle(
+                fontSize: 12,
+                color: YamabikoColors.muted(context),
+              ),
+            )
+          else
+            for (final e in rows) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        e.key,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      formatBytes(e.value[0] + e.value[1]),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: YamabikoColors.muted(context),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              FractionallySizedBox(
+                widthFactor: total <= 0
+                    ? 0.02
+                    : ((e.value[0] + e.value[1]) / total).clamp(0.02, 1.0),
+                child: Container(
+                  height: 3,
+                  decoration: BoxDecoration(
+                    color: YamabikoColors.green.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+            ],
         ],
       ),
     );

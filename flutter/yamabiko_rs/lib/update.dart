@@ -11,7 +11,7 @@ import 'package:flutter/services.dart';
 import 'theme.dart';
 
 const kUpdateReleaseUrl =
-    'https://api.github.com/repos/jidori0527/yamabiko-rs/releases/latest';
+    'https://api.github.com/repos/jidori0527/marmot-rs/releases/latest';
 
 const MethodChannel _ch = MethodChannel('yamabiko_rs');
 
