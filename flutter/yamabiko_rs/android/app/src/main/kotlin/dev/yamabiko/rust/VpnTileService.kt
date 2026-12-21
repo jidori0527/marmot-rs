@@ -33,7 +33,13 @@ class VpnTileService : TileService() {
     @Suppress("DEPRECATION")
     private fun toggle() {
         if (YamabikoRustVpnService.isUp) {
-            stopService(Intent(this, YamabikoRustVpnService::class.java))
+            // A foreground service keeps running when stopService() is called
+            // from a tile listener, so ask the service to tear the tunnel down
+            // through its own stop action instead.
+            startService(
+                Intent(this, YamabikoRustVpnService::class.java)
+                    .setAction(YamabikoRustVpnService.ACTION_STOP)
+            )
             return
         }
         val intent = Intent(this, TileActionActivity::class.java)
