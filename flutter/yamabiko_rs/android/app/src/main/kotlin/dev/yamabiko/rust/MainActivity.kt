@@ -11,7 +11,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
 /** Flutter shell + the `yamabiko_rs` channel: starts and reads the Rust tunnel. */
-class MainActivity : FlutterActivity() {
+open class MainActivity : FlutterActivity() {
     private var pendingResult: MethodChannel.Result? = null
     private var pendingServer = ""
     private var pendingPassword = ""
@@ -29,6 +29,16 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "yamabiko_rs")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "finishTile" -> {
+                        result.success(null)
+                        if (this is TileActionActivity) {
+                            if (call.arguments == true) {
+                                startActivity(Intent(this, MainActivity::class.java)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+                            }
+                            finishAndRemoveTask()
+                        }
+                    }
                     "startVpn" -> {
                         val server = call.argument<String>("server") ?: ""
                         val password = call.argument<String>("password") ?: ""
