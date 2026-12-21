@@ -983,7 +983,7 @@ class _TracksCard extends StatelessWidget {
               ),
             )
           else
-            for (final p in list)
+            for (final p in list) ...[
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 6),
                 child: Row(
@@ -1068,6 +1068,18 @@ class _TracksCard extends StatelessWidget {
                   ],
                 ),
               ),
+              if (p.txBytes + p.rxBytes > 0)
+                Padding(
+                  padding: const EdgeInsets.only(left: 2, bottom: 2),
+                  child: Text(
+                    '↓ ${formatBytes(p.rxBytes)} · ↑ ${formatBytes(p.txBytes)}',
+                    style: TextStyle(
+                      fontSize: 10,
+                      color: YamabikoColors.muted(context),
+                    ),
+                  ),
+                ),
+            ],
           if (st != null && expected > 1 && list.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 8),

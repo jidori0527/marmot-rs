@@ -37,10 +37,13 @@ pub struct PathStat {
     pub loss: Option<f64>,
     pub sent: u64,
     pub received: u64,
+    pub tx_bytes: u64,
+    pub rx_bytes: u64,
 }
 
 struct PathState {
     sent: u64,
+    sent_bytes: u64,
     recv: u64,
     recv_bytes: u64,
     high_ctr: u64,
@@ -65,6 +68,7 @@ impl PathState {
     fn new() -> Self {
         PathState {
             sent: 0,
+            sent_bytes: 0,
             recv: 0,
             recv_bytes: 0,
             high_ctr: 0,
@@ -320,6 +324,8 @@ impl Tunnel {
                 loss: st.loss,
                 sent: st.sent,
                 received: st.recv,
+                tx_bytes: st.sent_bytes,
+                rx_bytes: st.recv_bytes,
             });
         }
         out
@@ -334,8 +340,8 @@ impl Tunnel {
                 s.push(',');
             }
             s.push_str(&format!(
-                "{{\"id\":{},\"active\":{},\"dead\":{},\"rtt_ms\":{},\"sent\":{},\"received\":{}",
-                p.id, p.active, p.dead, p.rtt_ms, p.sent, p.received
+                "{{\"id\":{},\"active\":{},\"dead\":{},\"rtt_ms\":{},\"sent\":{},\"received\":{},\"tx_bytes\":{},\"rx_bytes\":{}",
+                p.id, p.active, p.dead, p.rtt_ms, p.sent, p.received, p.tx_bytes, p.rx_bytes
             ));
             if let Some(loss) = p.loss {
                 s.push_str(&format!(",\"loss\":{:.4}", loss));
@@ -382,6 +388,7 @@ impl Tunnel {
             Err(e) => return Err(e),
         }
         self.paths[path].note_send(ctr, now);
+        self.paths[path].sent_bytes += wire.len() as u64;
         Ok(())
     }
 

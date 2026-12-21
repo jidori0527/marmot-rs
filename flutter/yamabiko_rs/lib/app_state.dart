@@ -212,6 +212,8 @@ class PathStat {
   final double? loss; // 0..1, null until measured
   final int sent;
   final int received;
+  final int txBytes;
+  final int rxBytes;
   const PathStat({
     required this.id,
     required this.active,
@@ -220,6 +222,8 @@ class PathStat {
     this.loss,
     required this.sent,
     required this.received,
+    this.txBytes = 0,
+    this.rxBytes = 0,
   });
   static PathStat? tryDecode(Object? j) {
     if (j is! Map) return null;
@@ -231,6 +235,8 @@ class PathStat {
       loss: (j['loss'] as num?)?.toDouble(),
       sent: (j['sent'] as num?)?.toInt() ?? 0,
       received: (j['received'] as num?)?.toInt() ?? 0,
+      txBytes: (j['tx_bytes'] as num?)?.toInt() ?? 0,
+      rxBytes: (j['rx_bytes'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -488,6 +494,8 @@ class AppState extends ChangeNotifier {
 
   // 流量账本: day key (yyyy-mm-dd) -> [up, down, directUp, directDown] bytes.
   Map<String, List<int>> trafficDays = {};
+  // 时段账本: day key -> 48 ints, [up, down] for each hour 0..23.
+  Map<String, List<int>> trafficHours = {};
   DateTime? _ledgerSavedAt;
   // 今日按域名账本: host -> [tx, rx] bytes; persisted separately from the
   // session-only hostBytes list, so the traffic page keeps a daily ranking.
@@ -564,6 +572,23 @@ class AppState extends ChangeNotifier {
               final l = [for (final x in v.take(4)) (x as num?)?.toInt() ?? 0];
               while (l.length < 4) l.add(0);
               trafficDays['${e.key}'] = l;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    trafficHours = {};
+    try {
+      final rawHours = sp.getString('traffic_hours');
+      if (rawHours != null && rawHours.isNotEmpty) {
+        final m = jsonDecode(rawHours);
+        if (m is Map) {
+          for (final e in m.entries) {
+            final v = e.value;
+            if (v is List) {
+              final l = [for (final x in v.take(48)) (x as num?)?.toInt() ?? 0];
+              while (l.length < 48) l.add(0);
+              trafficHours['${e.key}'] = l;
             }
           }
         }
@@ -1410,6 +1435,12 @@ class AppState extends ChangeNotifier {
   List<int> get todayTraffic =>
       trafficDays[dayKey(DateTime.now())] ?? const [0, 0, 0, 0];
 
+  /// One day's 24 hourly [up, down] pairs, padded to 48 ints.
+  List<int> trafficHoursFor(String day) =>
+      trafficHours[day] ?? List<int>.filled(48, 0);
+
+  List<int> get todayHours => trafficHoursFor(dayKey(DateTime.now()));
+
   /// Sum over the last [days] days (today included).
   List<int> trafficWindow(int days) {
     final out = [0, 0, 0, 0];
@@ -1434,10 +1465,20 @@ class AppState extends ChangeNotifier {
     v[2] += directUp;
     v[3] += directDown;
     trafficDays[k] = v;
-    // Drop days older than 60 so the map stays small.
-    final cutoff = dayKey(DateTime.now().subtract(const Duration(days: 60)));
-    trafficDays.removeWhere((key, _) => key.compareTo(cutoff) < 0);
     final now = DateTime.now();
+    // 时段账本: 24 pairs per day, kept two weeks.
+    final hv = trafficHours[k] ?? List<int>.filled(48, 0);
+    final hi = now.hour.clamp(0, 23) * 2;
+    if (hv.length == 48) {
+      hv[hi] += up;
+      hv[hi + 1] += down;
+      trafficHours[k] = hv;
+    }
+    final hourCutoff = dayKey(now.subtract(const Duration(days: 14)));
+    trafficHours.removeWhere((key, _) => key.compareTo(hourCutoff) < 0);
+    // Drop days older than 60 so the map stays small.
+    final cutoff = dayKey(now.subtract(const Duration(days: 60)));
+    trafficDays.removeWhere((key, _) => key.compareTo(cutoff) < 0);
     if (_ledgerSavedAt == null ||
         now.difference(_ledgerSavedAt!).inSeconds >= 15) {
       _ledgerSavedAt = now;
@@ -1449,6 +1490,7 @@ class AppState extends ChangeNotifier {
     try {
       final sp = await SharedPreferences.getInstance();
       await sp.setString('traffic_days', jsonEncode(trafficDays));
+      await sp.setString('traffic_hours', jsonEncode(trafficHours));
     } catch (_) {}
   }
 
