@@ -1,0 +1,11 @@
+[package]
+name = "yamabiko-ios"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "yamabiko_ios"
+crate-type = ["staticlib"]
+
+[dependencies]
+tsubasa-core = { path = "../tsubasa-core" }

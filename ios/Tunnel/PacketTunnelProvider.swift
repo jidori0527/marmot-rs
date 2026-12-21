@@ -1,0 +1,103 @@
+import Foundation
+import NetworkExtension
+import os
+
+final class PacketTunnelProvider: NEPacketTunnelProvider {
+  private let log = Logger(subsystem: "marmot", category: "tunnel")
+  private var reading = false
+  private var outTimer: DispatchSourceTimer?
+  private let outQueue = DispatchQueue(label: "marmot.out")
+  private let readQueue = DispatchQueue(label: "marmot.in")
+
+  override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+    guard let proto = protocolConfiguration as? NETunnelProviderProtocol,
+          let conf = proto.providerConfiguration,
+          let server = conf[Shared.serverKey] as? String,
+          let password = conf[Shared.passwordKey] as? String
+    else { completionHandler(NSError(domain: "marmot", code: 1, userInfo: [NSLocalizedDescriptionKey: "缺少配置"])); return }
+    let sni = (conf[Shared.sniKey] as? String) ?? "www.cloudflare.com"
+    let rules = (conf[Shared.rulesKey] as? String) ?? ""
+    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+      guard let self else { return }
+      if ym_start(server, password, sni, rules, 1) != 0 {
+        completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: String(cString: ym_error())]))
+        return
+      }
+      let ready = ym_wait_ready(25000)
+      if ready != 1 {
+        let why = ready == 0 ? "连接超时" : String(cString: ym_error())
+        _ = ym_stop()
+        completionHandler(NSError(domain: "marmot", code: 3, userInfo: [NSLocalizedDescriptionKey: why]))
+        return
+      }
+      self.applySettings { error in
+        if let error { _ = ym_stop(); completionHandler(error); return }
+        self.reading = true
+        self.readLoop()
+        self.startOutLoop()
+        completionHandler(nil)
+      }
+    }
+  }
+
+  private func applySettings(done: @escaping (Error?) -> Void) {
+    let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.9.0.1")
+    let v4 = NEIPv4Settings(addresses: ["10.9.0.2"], subnetMasks: ["255.255.255.0"])
+    v4.includedRoutes = [NEIPv4Route.default()]
+    settings.ipv4Settings = v4
+    let dns = NEDNSSettings(servers: ["1.1.1.1"])
+    dns.matchDomains = [""]
+    settings.dnsSettings = dns
+    settings.mtu = NSNumber(value: 1400)
+    setTunnelNetworkSettings(settings, completionHandler: done)
+  }
+
+  private func readLoop() {
+    packetFlow.readPackets { [weak self] packets, _ in
+      guard let self, self.reading else { return }
+      for p in packets {
+        p.withUnsafeBytes { raw in
+          if let base = raw.bindMemory(to: UInt8.self).baseAddress { _ = ym_input(base, p.count) }
+        }
+      }
+      self.readLoop()
+    }
+  }
+
+  private func startOutLoop() {
+    let timer = DispatchSource.makeTimerSource(queue: outQueue)
+    timer.schedule(deadline: .now(), repeating: .milliseconds(15))
+    timer.setEventHandler { [weak self] in
+      guard let self, self.reading else { return }
+      let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 65535)
+      defer { buf.deallocate() }
+      var packets: [Data] = []
+      for _ in 0..<64 {
+        let n = ym_take(buf, 65535)
+        if n <= 0 { break }
+        packets.append(Data(bytes: buf, count: n))
+      }
+      if !packets.isEmpty {
+        self.packetFlow.writePackets(packets, withProtocols: Array(repeating: NSNumber(value: AF_INET), count: packets.count))
+      }
+    }
+    timer.resume()
+    outTimer = timer
+  }
+
+  override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+    reading = false
+    outTimer?.cancel(); outTimer = nil
+    _ = ym_stop()
+    completionHandler()
+  }
+
+  override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+    guard let text = String(data: messageData, encoding: .utf8) else { completionHandler?(nil); return }
+    switch text {
+    case "stats": completionHandler?(Data(String(cString: ym_stats()).utf8))
+    case "logs": completionHandler?(Data(String(cString: ym_logs()).utf8))
+    default: completionHandler?(nil)
+    }
+  }
+}

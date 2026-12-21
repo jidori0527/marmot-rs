@@ -966,6 +966,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "yamabiko-ios"
+version = "0.1.0"
+dependencies = [
+ "tsubasa-core",
+]
+
+[[package]]
 name = "zerocopy"
 version = "0.8.66"
 source = "registry+https://github.com/rust-lang/crates.io-index"
