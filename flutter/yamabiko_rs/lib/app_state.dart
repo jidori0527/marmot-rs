@@ -61,6 +61,68 @@ class NodeConfig {
     this.look = '',
   });
 
+  static const int defaultServerPort = 15300;
+
+  /// Normalise the node address to `host:port`. A bare host gets the usual
+  /// 15300 port, bare IPv6 gets brackets, and malformed input returns null so
+  /// the UI can show a real error instead of Rust's "invalid socket address".
+  static String? normalizeServer(String raw) {
+    var s = raw.trim();
+    if (s.isEmpty) return null;
+    String host;
+    String port;
+    if (s.startsWith('[')) {
+      final end = s.indexOf(']');
+      if (end <= 1) return null;
+      host = s.substring(1, end);
+      final rest = s.substring(end + 1);
+      if (rest.isEmpty) {
+        port = '$defaultServerPort';
+      } else if (rest.startsWith(':')) {
+        port = rest.substring(1);
+      } else {
+        return null;
+      }
+      try {
+        Uri.parseIPv6Address(host);
+      } catch (_) {
+        return null;
+      }
+    } else {
+      final cols = ':'.allMatches(s).length;
+      if (cols == 0) {
+        host = s;
+        port = '$defaultServerPort';
+      } else if (cols == 1) {
+        final i = s.lastIndexOf(':');
+        host = s.substring(0, i);
+        port = s.substring(i + 1);
+      } else {
+        try {
+          Uri.parseIPv6Address(s);
+        } catch (_) {
+          return null;
+        }
+        host = s;
+        port = '$defaultServerPort';
+      }
+    }
+    if (host.isEmpty) return null;
+    if (host.contains(':')) {
+      try {
+        Uri.parseIPv6Address(host);
+      } catch (_) {
+        return null;
+      }
+      host = '[$host]';
+    } else if (!RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(host)) {
+      return null;
+    }
+    final p = int.tryParse(port);
+    if (p == null || p < 1 || p > 65535) return null;
+    return '$host:$p';
+  }
+
   /// 端口跳跃的闭区间 (low, high)，未设或不合法时为 null。
   (int, int)? get hopRange {
     final m = RegExp(r'^\s*(\d{1,5})\s*-\s*(\d{1,5})\s*$').firstMatch(hop);
@@ -73,9 +135,10 @@ class NodeConfig {
 
   /// [server] 换端口，主机部分原样保留（含 IPv6 方括号）。
   String serverAt(int port) {
-    final i = server.lastIndexOf(':');
-    if (i <= 0) return server;
-    return '${server.substring(0, i)}:$port';
+    final base = normalizeServer(server) ?? server;
+    final i = base.lastIndexOf(':');
+    if (i <= 0) return base;
+    return '${base.substring(0, i)}:$port';
   }
 
   static String _normTransport(String? raw) {
@@ -109,7 +172,7 @@ class NodeConfig {
     return NodeConfig(
       id: (raw['id'] as String?) ?? '',
       name: (raw['name'] as String?) ?? '',
-      server: server,
+      server: normalizeServer(server) ?? server,
       password: (raw['password'] as String?) ?? '',
       sni: rawSni.isEmpty ? 'www.cloudflare.com' : rawSni,
       tunAddr: ((raw['tun'] as String?) ?? '').trim(),
@@ -1395,7 +1458,7 @@ class AppState extends ChangeNotifier {
     final n = NodeConfig(
       id: _newNodeId(),
       name: name.trim(),
-      server: server.trim(),
+      server: NodeConfig.normalizeServer(server) ?? server.trim(),
       password: password.trim(),
       sni: sn.isEmpty ? 'www.cloudflare.com' : sn,
       tunAddr: tunAddr.trim(),
@@ -1443,7 +1506,7 @@ class AppState extends ChangeNotifier {
       if (n.id == id) {
         final sn = sni.trim();
         n.name = name.trim();
-        n.server = server.trim();
+        n.server = NodeConfig.normalizeServer(server) ?? server.trim();
         n.password = password.trim();
         n.sni = sn.isEmpty ? 'www.cloudflare.com' : sn;
         n.tunAddr = tunAddr.trim();
@@ -1497,7 +1560,7 @@ class AppState extends ChangeNotifier {
         }
         try {
           final ms = await _ch.invokeMethod<int>('probe', {
-            'server': n.server,
+            'server': NodeConfig.normalizeServer(n.server) ?? n.server,
             'password': n.password,
             'sni': n.sni,
           });
@@ -1518,6 +1581,12 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    final baseServer = NodeConfig.normalizeServer(node.server);
+    if (baseServer == null) {
+      lastError = '服务器地址无效：${node.server}（格式 host:port，默认端口 15300）';
+      notifyListeners();
+      return;
+    }
     busy = true;
     connecting = true;
     lastError = '';
@@ -1527,7 +1596,7 @@ class AppState extends ChangeNotifier {
     try {
       // 端口跳跃: a random port of the configured range for this connect
       // (the node's firewall forwards the whole range to its listener).
-      var server = node.server;
+      var server = baseServer;
       final hr = node.hopRange;
       if (hr != null) {
         server = node.serverAt(hr.$1 + _rng.nextInt(hr.$2 - hr.$1 + 1));

@@ -495,6 +495,9 @@ String _friendlyError(String raw) {
   if (raw.contains('look handshake: no answer')) {
     return '节点没有响应：QUIC 握手超时。可能是网络屏蔽 UDP、节点地址或密码不匹配；已自动重试一次。';
   }
+  if (raw.contains('invalid socket address')) {
+    return '服务器地址格式无效：需要 host:port（例如 144.225.43.105:15300）。';
+  }
   if (raw.contains('handshake')) return '节点握手失败：$raw';
   return raw;
 }

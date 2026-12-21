@@ -84,6 +84,13 @@ class _NodeEditPageState extends State<NodeEditPage> {
           .showSnackBar(const SnackBar(content: Text('服务器和密码必填')));
       return;
     }
+    final normServer = NodeConfig.normalizeServer(server);
+    if (normServer == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('服务器地址格式：host:port（例如 1.2.3.4:15300）')),
+      );
+      return;
+    }
     final hop = _hop.text.trim();
     if (hop.isNotEmpty &&
         !RegExp(r'^\s*\d{1,5}\s*-\s*\d{1,5}\s*$').hasMatch(hop)) {
@@ -138,7 +145,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
     if (widget.node == null) {
       await s.addNode(
         name: name.isEmpty ? '节点 ${s.nodes.length + 1}' : name,
-        server: server,
+        server: normServer,
         password: password,
         sni: sniEff,
         tunAddr: tun,
@@ -153,7 +160,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
       await s.updateNode(
         widget.node!.id,
         name: name.isEmpty ? widget.node!.name : name,
-        server: server,
+        server: normServer,
         password: password,
         sni: sniEff,
         tunAddr: tun,
