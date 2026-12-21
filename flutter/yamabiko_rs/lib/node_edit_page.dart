@@ -40,7 +40,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
   String _look = ''; // '' 关 | 'quic' (Chrome 握手)
   String _obfs = 'quic'; // quic | tls | none (only when look is off)
   String _transport = 'auto'; // auto | udp | tcp
-  int _paths = 1;
+  int _paths = 4;
 
   @override
   void initState() {
