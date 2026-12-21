@@ -110,6 +110,18 @@ impl Default for RouteCfg {
     }
 }
 
+/// A raw UDP flow (QUIC, DNS, ...) tracked only for the per-app ledger; it is
+/// carried as a plain IP packet by the tunnel, not through smoltcp.
+struct UdpFlow {
+    tx: u64,
+    rx: u64,
+    app: Option<String>,
+    owner_tried: bool,
+    app_tx: u64,
+    app_rx: u64,
+    last: StdInstant,
+}
+
 struct Flow {
     handle: SocketHandle,
     /// The tsubasa stream (0 until opened).
@@ -164,6 +176,7 @@ pub struct NetStack {
     decisions: VecDeque<Decision>,
     host_bytes: HashMap<String, (u64, u64)>,
     app_bytes: HashMap<String, (u64, u64)>,
+    udp_flows: HashMap<String, UdpFlow>,
     route: RouteCfg,
     rules: RuleSet,
     /// The stack's own IPv4 address; flows get their local endpoint from it.
@@ -209,6 +222,7 @@ impl NetStack {
             decisions: VecDeque::new(),
             host_bytes: HashMap::new(),
             app_bytes: HashMap::new(),
+            udp_flows: HashMap::new(),
             route: RouteCfg::default(),
             rules: RuleSet::default(),
             local: ip,
@@ -255,13 +269,18 @@ impl NetStack {
     /// Returns true when the packet went to the stack; the caller carries
     /// everything else in the tunnel as a plain packet.
     pub fn input(&mut self, pkt: &[u8]) -> bool {
-        if pkt.len() < 40 {
+        if pkt.len() < 20 {
             return false;
         }
         match pkt[0] >> 4 {
             4 if pkt[9] == 6 => self.input4(pkt),
             6 if self.v6 && pkt.len() >= 60 && pkt[6] == 6 => self.input6(pkt),
-            _ => false,
+            _ => {
+                if pkt[9] == 17 || (pkt[0] >> 4 == 6 && pkt[6] == 17) {
+                    self.note_udp_out(pkt);
+                }
+                false
+            }
         }
     }
 
@@ -647,29 +666,118 @@ impl NetStack {
         out
     }
 
-    /// Live TCP flows whose app is not known yet: one `local|remote` line
-    /// each, for Android's ConnectivityManager owner lookup.
+    /// Account one outbound raw UDP packet (QUIC, DNS, ...) for the app ledger.
+    pub fn note_udp_out(&mut self, pkt: &[u8]) {
+        let Some((local, remote)) = udp_ends(pkt) else {
+            return;
+        };
+        let key = format!("{local}|{remote}");
+        let f = self.udp_flows.entry(key).or_insert(UdpFlow {
+            tx: 0,
+            rx: 0,
+            app: None,
+            owner_tried: false,
+            app_tx: 0,
+            app_rx: 0,
+            last: StdInstant::now(),
+        });
+        f.tx += pkt.len() as u64;
+        f.last = StdInstant::now();
+        let app = f.app.clone();
+        let dtx = f.tx - f.app_tx;
+        let drx = f.rx - f.app_rx;
+        if let Some(app) = app {
+            let e = self.app_bytes.entry(app).or_insert((0, 0));
+            e.0 += dtx;
+            e.1 += drx;
+            f.app_tx = f.tx;
+            f.app_rx = f.rx;
+        }
+    }
+
+    /// Account one inbound raw UDP packet (its endpoints are reversed).
+    pub fn note_udp_in(&mut self, pkt: &[u8]) {
+        let Some((remote, local)) = udp_ends(pkt) else {
+            return;
+        };
+        let key = format!("{local}|{remote}");
+        let f = self.udp_flows.entry(key).or_insert(UdpFlow {
+            tx: 0,
+            rx: 0,
+            app: None,
+            owner_tried: false,
+            app_tx: 0,
+            app_rx: 0,
+            last: StdInstant::now(),
+        });
+        f.rx += pkt.len() as u64;
+        f.last = StdInstant::now();
+        let app = f.app.clone();
+        let dtx = f.tx - f.app_tx;
+        let drx = f.rx - f.app_rx;
+        if let Some(app) = app {
+            let e = self.app_bytes.entry(app).or_insert((0, 0));
+            e.0 += dtx;
+            e.1 += drx;
+            f.app_tx = f.tx;
+            f.app_rx = f.rx;
+        }
+    }
+
+    /// Live TCP flows whose app is not known yet: one `tcp|local|remote` line
+    /// each, for Android's ConnectivityManager owner lookup. UDP flows (QUIC,
+    /// DNS) are listed the same way with `udp`.
     pub fn pending_owners(&self) -> String {
         let mut out = String::new();
         for f in &self.flows {
             if f.app.is_some() || f.owner_tried || (f.tx == 0 && f.rx == 0) {
                 continue;
             }
-            out.push_str(&format!("{}:{}|{}\n", self.local, f.lport, f.target));
+            out.push_str(&format!(
+                "tcp|{}:{}|{}\n",
+                self.local, f.lport, f.target
+            ));
+        }
+        for (key, f) in &self.udp_flows {
+            if f.app.is_some() || f.owner_tried || (f.tx == 0 && f.rx == 0) {
+                continue;
+            }
+            let (local, remote) = key.rsplit_once('|').unwrap_or(("", ""));
+            out.push_str(&format!("udp|{local}|{remote}\n"));
         }
         out
     }
 
-    /// Apply Android's owner answers (`local|remote|label` lines). An empty
-    /// label marks the lookup as tried so the flow is not asked about again.
+    /// Apply Android's owner answers (`proto|local|remote|label` lines). An
+    /// empty label marks the lookup as tried so the flow is not asked again.
     pub fn set_owners(&mut self, text: &str) {
         let local_addr = self.local;
         let (flows, app_bytes) = (&mut self.flows, &mut self.app_bytes);
         for line in text.lines() {
-            let mut it = line.splitn(3, '|');
-            let (Some(local), Some(remote), Some(label)) = (it.next(), it.next(), it.next()) else {
+            let mut it = line.splitn(4, '|');
+            let (Some(proto), Some(local), Some(remote), Some(label)) =
+                (it.next(), it.next(), it.next(), it.next())
+            else {
                 continue;
             };
+            let label = label.trim();
+            if proto == "udp" {
+                let key = format!("{local}|{remote}");
+                if let Some(f) = self.udp_flows.get_mut(&key) {
+                    f.owner_tried = true;
+                    if !label.is_empty() && f.app.is_none() {
+                        f.app = Some(label.to_string());
+                        if f.tx > f.app_tx || f.rx > f.app_rx {
+                            let e = app_bytes.entry(label.to_string()).or_insert((0, 0));
+                            e.0 += f.tx - f.app_tx;
+                            e.1 += f.rx - f.app_rx;
+                            f.app_tx = f.tx;
+                            f.app_rx = f.rx;
+                        }
+                    }
+                }
+                continue;
+            }
             let Some(f) = flows
                 .iter_mut()
                 .find(|f| format!("{}:{}", local_addr, f.lport) == local && f.target == remote)
@@ -677,7 +785,6 @@ impl NetStack {
                 continue;
             };
             f.owner_tried = true;
-            let label = label.trim();
             if label.is_empty() || f.app.is_some() {
                 continue;
             }
@@ -749,6 +856,36 @@ fn json_esc(s: &str) -> String {
         }
     }
     o
+}
+
+/// The local and remote endpoints of a raw IPv4/IPv6 UDP packet, formatted as
+/// `ip:port` (IPv6 hosts bracketed).
+fn udp_ends(pkt: &[u8]) -> Option<(String, String)> {
+    match pkt.first()? >> 4 {
+        4 if pkt.len() >= 28 && pkt[9] == 17 => {
+            let ihl = ((pkt[0] & 0x0f) as usize) * 4;
+            if ihl < 20 || pkt.len() < ihl + 8 {
+                return None;
+            }
+            let src = format!("{}.{}.{}.{}", pkt[12], pkt[13], pkt[14], pkt[15]);
+            let dst = format!("{}.{}.{}.{}", pkt[16], pkt[17], pkt[18], pkt[19]);
+            let sp = u16::from_be_bytes([pkt[ihl], pkt[ihl + 1]]);
+            let dp = u16::from_be_bytes([pkt[ihl + 2], pkt[ihl + 3]]);
+            Some((format!("{src}:{sp}"), format!("{dst}:{dp}")))
+        }
+        6 if pkt.len() >= 48 && pkt[6] == 17 => {
+            let mut sa = [0u8; 16];
+            sa.copy_from_slice(&pkt[8..24]);
+            let mut da = [0u8; 16];
+            da.copy_from_slice(&pkt[24..40]);
+            let sp = u16::from_be_bytes([pkt[40], pkt[41]]);
+            let dp = u16::from_be_bytes([pkt[42], pkt[43]]);
+            let src = std::net::Ipv6Addr::from(sa);
+            let dst = std::net::Ipv6Addr::from(da);
+            Some((format!("[{src}]:{sp}"), format!("[{dst}]:{dp}")))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -925,11 +1062,11 @@ mod tests {
         net.flows[0].tx = 120;
         net.flows[0].rx = 80;
         let pending = net.pending_owners();
-        assert!(pending.contains("10.9.0.2:40000|1.1.1.1:443"), "{pending:?}");
+        assert!(pending.contains("tcp|10.9.0.2:40000|1.1.1.1:443"), "{pending:?}");
         assert_eq!(net.apps_json(), "[]");
 
         // Android names the owner; all bytes so far move into the app ledger.
-        net.set_owners("10.9.0.2:40000|1.1.1.1:443|Chrome\n");
+        net.set_owners("tcp|10.9.0.2:40000|1.1.1.1:443|Chrome\n");
         let apps = net.apps_json();
         assert!(apps.contains("\"label\":\"Chrome\""), "{apps}");
         assert!(apps.contains("\"tx\":120"), "{apps}");
@@ -939,7 +1076,37 @@ mod tests {
         // A failed lookup (empty label) is remembered, not asked again.
         net.flows[0].app = None;
         net.flows[0].owner_tried = false;
-        net.set_owners("10.9.0.2:40000|1.1.1.1:443|\n");
+        net.set_owners("tcp|10.9.0.2:40000|1.1.1.1:443|\n");
         assert!(net.pending_owners().is_empty());
+    }
+
+    #[test]
+    fn udp_owner_lookup_credits_app_bytes() {
+        let mut net = NetStack::new([10, 9, 0, 2], None);
+        let mut pkt = vec![0u8; 28];
+        pkt[0] = 0x45;
+        pkt[9] = 17;
+        pkt[12..16].copy_from_slice(&[10, 9, 0, 2]);
+        pkt[16..20].copy_from_slice(&[1, 1, 1, 1]);
+        pkt[20..22].copy_from_slice(&52000u16.to_be_bytes());
+        pkt[22..24].copy_from_slice(&443u16.to_be_bytes());
+        // The caller carries raw UDP as a packet; input returns false.
+        assert!(!net.input(&pkt));
+        let pending = net.pending_owners();
+        assert!(pending.contains("udp|10.9.0.2:52000|1.1.1.1:443"), "{pending:?}");
+        net.set_owners("udp|10.9.0.2:52000|1.1.1.1:443|Browser\n");
+        let apps = net.apps_json();
+        assert!(apps.contains("\"label\":\"Browser\""), "{apps}");
+        assert!(apps.contains("\"tx\":28"), "{apps}");
+        // Inbound bytes go to the same flow and app.
+        let mut inb = pkt.clone();
+        inb[12..16].copy_from_slice(&[1, 1, 1, 1]);
+        inb[16..20].copy_from_slice(&[10, 9, 0, 2]);
+        inb[20..22].copy_from_slice(&443u16.to_be_bytes());
+        inb[22..24].copy_from_slice(&52000u16.to_be_bytes());
+        net.note_udp_in(&inb);
+        let apps = net.apps_json();
+        assert!(apps.contains("\"tx\":28"), "{apps}");
+        assert!(apps.contains("\"rx\":28"), "{apps}");
     }
 }

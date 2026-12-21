@@ -662,6 +662,7 @@ fn run_tun(
                 out_pkts += 1;
                 rx_bytes += ip.len() as u64;
                 raw_rx_bytes += ip.len() as u64;
+                net.note_udp_in(&ip);
                 unsafe {
                     let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
                 }

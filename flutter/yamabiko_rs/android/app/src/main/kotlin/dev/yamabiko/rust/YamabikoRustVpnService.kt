@@ -159,21 +159,25 @@ class YamabikoRustVpnService : VpnService() {
             val out = StringBuilder()
             for (line in pending.lineSequence()) {
                 if (line.isBlank()) continue
-                val bar = line.indexOf('|')
-                if (bar <= 0) continue
-                val local = line.substring(0, bar)
-                val remote = line.substring(bar + 1)
+                val p1 = line.indexOf('|')
+                if (p1 <= 0) continue
+                val proto = line.substring(0, p1)
+                val rest = line.substring(p1 + 1)
+                val p2 = rest.indexOf('|')
+                if (p2 <= 0) continue
+                val local = rest.substring(0, p2)
+                val remote = rest.substring(p2 + 1)
                 var uid = -1
                 try {
-                    uid = ownerUid(cm, local, remote)
+                    uid = ownerUid(cm, proto, local, remote)
                 } catch (_: Throwable) {
                 }
                 var label = ""
                 if (uid >= 0) {
                     label = ownerNames.getOrPut(uid) { appLabel(uid) }
                 }
-                out.append(local).append('|').append(remote).append('|')
-                    .append(label.replace('|', ' ')).append('\n')
+                out.append(proto).append('|').append(local).append('|').append(remote)
+                    .append('|').append(label.replace('|', ' ')).append('\n')
             }
             try {
                 RustTunnel.nativeSetOwners(out.toString())
@@ -182,11 +186,11 @@ class YamabikoRustVpnService : VpnService() {
         }
     }
 
-    private fun ownerUid(cm: ConnectivityManager, local: String, remote: String): Int {
+    private fun ownerUid(cm: ConnectivityManager, proto: String, local: String, remote: String): Int {
         val l = hostPort(local)
         val r = hostPort(remote)
         return cm.getConnectionOwnerUid(
-            6,
+            if (proto == "udp") 17 else 6,
             InetSocketAddress(l.first, l.second),
             InetSocketAddress(r.first, r.second),
         )
