@@ -13,7 +13,6 @@
 import 'package:flutter/material.dart';
 
 import 'app_state.dart';
-import 'custom_rule_sets.dart';
 import 'custom_rule_sets_page.dart';
 import 'country_page.dart';
 import 'geo.dart';

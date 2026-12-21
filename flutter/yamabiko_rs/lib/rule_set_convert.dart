@@ -53,10 +53,21 @@ List<String> convertRuleSet(
     if (comma.length >= 2) {
       final head = comma[0].trim().toUpperCase();
       value = comma[1].trim();
+      if (head == 'PROCESS-NAME' ||
+          head == 'PROCESS-PATH' ||
+          head == 'IP-ASN' ||
+          head == 'RULE-SET' ||
+          head == 'DOMAIN-REGEX' ||
+          head == 'URL-REGEX' ||
+          head == 'GEOSITE' ||
+          head == 'GEOIP' ||
+          head == 'MATCH') {
+        continue; // rule kinds the two cores do not take
+      }
       if (head == 'DOMAIN-SUFFIX') kind = 'suffix';
       if (head == 'DOMAIN' || head == 'FULL') kind = 'exact';
       if (head == 'DOMAIN-KEYWORD') kind = 'keyword';
-      if (head == 'IP-CIDR' || head == 'IP-CIDR6') kind = 'cidr';
+      if (head == 'IP-CIDR') kind = 'cidr';
     }
     if (kind == null) {
       if (line.startsWith('+.')) {
