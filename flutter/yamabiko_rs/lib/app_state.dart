@@ -568,7 +568,7 @@ class AppState extends ChangeNotifier {
   int _pollCount = 0;
 
   /// 自动设备档位：默认开启，只限制连接路径数；节点设置保留原值。
-  bool autoProfile = true;
+  bool autoProfile = false;
   DeviceProfile deviceProfile = const DeviceProfile(cores: 4, totalMemMb: 4096);
 
   /// 当前设备下实际使用的路径数。自动档位不会增加路径，只会按设备/省电/温度封顶。
@@ -627,7 +627,7 @@ class AppState extends ChangeNotifier {
     final sp = await SharedPreferences.getInstance();
     themeMode = sp.getString('theme') ?? 'auto';
     palette = sp.getString('palette') ?? 'nozomi';
-    autoProfile = sp.getBool('auto_profile') ?? true;
+    autoProfile = sp.getBool('auto_profile') ?? false;
     await _loadDeviceProfile();
     split = sp.getString('split') == 'global'
         ? SplitMode.global

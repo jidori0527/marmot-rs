@@ -49,6 +49,7 @@
   - [x] v0.4.3：同步上游 tsubasa 301.01 的 arm64 NEON 双路 16 字节 FEC 累加（wire 不变；Go 的 AMX 仅 Apple，Android 不走）；parse_packet 初始容量 4，减少短帧分配
   - [x] v0.4.4：设置页新增「自动设备档位」；读取 Android 核心数/总内存/低内存标记/省电/热状态，自动把连接 paths 封顶为 1-4 路（省电或高温 1 路，低端 2 路，中端 3 路，高端 4 路）；节点配置保留原值，可关闭自动档位
   - [x] v0.4.5：数据面 AES-256-GCM 换成 `ring`（ARM64 用 AES 指令 + PMULL GHASH，x86 用 AES-NI；运行时检测，缺失回退）；`aes-gcm` 仅保留给 QUIC 伪装；FEC 已走 NEON 双路累加；`.cargo/config.toml` 保留 `aes_armv8` 给伪装层
+  - [x] v0.4.6：自动设备档位改为默认关闭（速度优先，保留选项）；流量页新增「实时连接」卡（核心活跃 TCP 流列表，显示域名/目标/路由/上下行字节）
   - [x] v0.3.9：合并 PR #1/#2：自定义规则集 URL 导入（YAML / Clash 文本 / dnsmasq / 纯域名与 IPv4 CIDR），持久化、24h 刷新、逐条开关；合并 PR #3：Android 快捷设置磁贴开关 VPN
   - [x] v0.3.8：UDP 隧道 socket 申请 4 MB 收发缓冲（1G 链路突发不再卡在 208 KB 内核队列）；`poll_mixed` 的 pollfd 改栈上数组，热路径不再每轮 malloc；Go 版 TUN 读批 64→128；本机 4 路径 QUIC look 实测 50 MB / 438–500 ms（约 0.85–0.91 Gbps，服务器 cap 1 Gbps）
   - [x] v0.3.7：今日按域名持久排行（`host_ledger`，重启/跨小时保留当天；流量页新增卡片）；README 图标；仓库更名 Marmot；`flutter analyze` 无 error

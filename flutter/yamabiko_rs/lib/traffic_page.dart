@@ -35,6 +35,7 @@ class TrafficPage extends StatelessWidget {
                     _HoursCard(s: s),
                     _BreakdownCard(s: s),
                     _LedgerCard(s: s),
+                    _LiveFlowsCard(s: s),
                     _HostLedgerCard(s: s),
                   ],
                 ),
@@ -801,6 +802,81 @@ class _LedgerCard extends StatelessWidget {
               color: YamabikoColors.muted(context),
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LiveFlowsCard extends StatelessWidget {
+  final AppState s;
+  const _LiveFlowsCard({required this.s});
+
+  String _route(String r) {
+    switch (r) {
+      case 'direct':
+        return '直连';
+      case 'tunnel':
+        return '隧道';
+      case 'block':
+        return '拦截';
+      case 'pending':
+        return '判定中';
+      default:
+        return r;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = s.liveFlows.take(8).toList();
+    final muted = YamabikoColors.muted(context);
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const SectionHeader('实时连接', trailing: '核心活跃 TCP 流'),
+          const SizedBox(height: 10),
+          if (rows.isEmpty)
+            Text(
+              '暂无活跃 TCP 流（QUIC / 瞬断连接可能不在此列出）',
+              style: TextStyle(fontSize: 12, color: muted),
+            )
+          else
+            for (final r in rows) ...[
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${(r['host'] as String?)?.isNotEmpty == true ? r['host'] : r['target'] ?? ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${_route((r['route'] as String?) ?? '')} · ${r['target'] ?? ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11, color: muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      '↓${formatBytes((r['rx'] as num?)?.toInt() ?? 0)}  ↑${formatBytes((r['tx'] as num?)?.toInt() ?? 0)}',
+                      style: TextStyle(fontSize: 11, color: muted),
+                    ),
+                  ],
+                ),
+              ),
+            ],
         ],
       ),
     );
