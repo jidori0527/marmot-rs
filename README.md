@@ -38,8 +38,9 @@
   - [x] 同步上游 300.04/300.05 v0.2.4：`countries.rs` 国家登记表（239 国 / 180,509 条）+ `route.domestic`（分流页「家乡国家」239 国选择 + 搜索）；IPv6 经隧道（`route.ipv6=tunnel`，smoltcp `proto-ipv6`，内网地址逗号叠 `fd09::2/64`，v6 TCP 走流层、其余裸 DATA）
   - [ ] 上游其余：域名规则 desk（DNS/SNI 嗅探）、DoH、探测（names.probe）、按地址拉取的规则包 / IP-CIDR 路由、-client-to-client
   - [x] v0.2.5 续做：多路径 N 轨道（paths=4 实测 4/4 活跃）；首包嗅探（TLS SNI / HTTP Host / DNS-over-TCP）+ 显式域名/IP-CIDR 规则（直连/隧道/拦截）；规则包 10 列表下载与解析（`files/rules_pack.txt`，352,694 条 / 94 ms）；域名查询；流量账本（今日/7天/30天 + 直连）；IP 归属查询；QUIC-look 协议级延迟探测
-  - [x] v0.2.6：同步上游 300.07 流层修复 —— 报告按计数说「整条都在」时也确认各包所载（STREAM 字节 / 流结束），关闭的流不再被连接一直保留（`stripe_count`，回归测试 `stripe_held_by_count_acknowledges_what_it_carried`）；FEC 修复分配优化（300.07 的「不再逐源复制」）Rust 侧块已预铺符号，无需移植
-  - [ ] v0.2.5 仍未做：最近判定、通道/实时连接列表、DoH/names.probe、按地址自动拉规则包、-client-to-client、逐跳丢包、热切换、应用内安装更新、按域名/应用排行
+  - [x] v0.2.6：同步上游 300.07 流层修复 —— 报告按计数说「整条都在」时也确认各包所载（STREAM 字节 / 流结束），关闭的流不再被连接一直保留（`stripe_count`，回归测试 `stripe_held_by_count_acknowledges_what_it_carried`）
+  - [x] v0.3.0：速度 —— smoltcp `SOCK_BUF` 64 KB→512 KB（单流窗口 8 倍）、TUN 非阻塞批量读（最多 64 包/轮）、每轮少一次 pollfd 分配、GF(256) 乘法表（修 FEC 约 1.5×）、空闲 poll 250ms；省电 —— 后台停 500ms 统计轮询、空闲 keepalive 1s→15s；分流页补「最近判定」「实时连接」（核心 `flow_json` / `decisions_json`，JNI `nativeFlows` / `nativeDecisions`）
+  - [ ] 仍未做：通道（lanes）、DoH/names.probe、按地址自动拉规则包、-client-to-client、逐跳丢包、热切换、应用内安装更新、按域名/应用排行
   - [ ] 多路径核心（paths / PORTS / 端口跳跃切换 / pathSet）
 - **M2 Android**（`crates/yamabiko-android` + `android/`）
   - [x] 数据面：`tunnel.rs`（look 握手 + IP-in-DATA + keepalive）、CLI `--tunnel`

@@ -495,6 +495,11 @@ class AppState extends ChangeNotifier {
 
   Timer? _tick;
   bool _foreground = true;
+  int _pollCount = 0;
+
+  /// 实时连接与最近判定：核心每 0.5 s 刷新一次 JSON，界面 2 s 取一次。
+  List<Map<String, dynamic>> liveFlows = const [];
+  List<Map<String, dynamic>> recentDecisions = const [];
 
   bool get isConnected => running && (stats?.up ?? false);
   int get totalBytesUp => stats?.txBytes ?? 0;
@@ -621,7 +626,21 @@ class AppState extends ChangeNotifier {
     await sp.setString('active_node', activeNodeId);
   }
 
-  void setForeground(bool f) => _foreground = f;
+  void setForeground(bool f) {
+    if (_foreground == f) return;
+    _foreground = f;
+    if (f) {
+      if (running) {
+        _startTick();
+        _poll();
+      }
+      notifyListeners();
+    } else {
+      // Screen off: the native side keeps the tunnel alive, but the app's
+      // 500 ms stats poll is pure battery when nobody can see the numbers.
+      _stopTick();
+    }
+  }
 
   Future<void> setThemeMode(String m) async {
     themeMode = m;
@@ -1343,6 +1362,14 @@ class AppState extends ChangeNotifier {
         stats = s;
         _sampleSpeed(s);
       }
+      if (_pollCount++ % 4 == 0) {
+        try {
+          final fj = await _ch.invokeMethod<String>('flows') ?? '[]';
+          final dj = await _ch.invokeMethod<String>('decisions') ?? '[]';
+          liveFlows = _decodeRows(fj);
+          recentDecisions = _decodeRows(dj);
+        } catch (_) {}
+      }
       final active = await _ch.invokeMethod<bool>('vpnActive') ?? false;
       if (!active && running) {
         running = false;
@@ -1350,10 +1377,24 @@ class AppState extends ChangeNotifier {
         _stopTick();
         if (s != null && s.err.isNotEmpty) lastError = s.err;
         stats = null;
+        liveFlows = const [];
         _resetSpeed();
       }
     } catch (_) {}
     if (_foreground) notifyListeners();
+  }
+
+  static List<Map<String, dynamic>> _decodeRows(String raw) {
+    try {
+      final v = jsonDecode(raw);
+      if (v is List) {
+        return [
+          for (final e in v)
+            if (e is Map) Map<String, dynamic>.from(e),
+        ];
+      }
+    } catch (_) {}
+    return const [];
   }
 
   void _sampleSpeed(RustStats s) {

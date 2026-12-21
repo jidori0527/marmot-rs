@@ -29,6 +29,12 @@ object RustTunnel {
     /** The core's counters as one JSON object (see stats_json in Rust). */
     external fun nativeStats(): String
 
+    /** Live TCP flows as a JSON array (host, target, route, tx, rx, age). */
+    external fun nativeFlows(): String
+
+    /** The last 64 route decisions as a JSON array, newest first. */
+    external fun nativeDecisions(): String
+
     /** The core's ring of recent log lines, one per line. */
     external fun nativeLogs(): String?
 

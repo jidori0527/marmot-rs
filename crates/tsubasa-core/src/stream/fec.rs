@@ -31,6 +31,24 @@ fn gf() -> &'static Gf {
     })
 }
 
+/// All 255 multiplication tables, one per non-zero coefficient: 64 KiB, built
+/// once. A table lookup per byte replaces the branch, log and exp lookup of
+/// the scalar path; repairs and rebuilds are the RPC's hottest byte loops.
+fn mul_tables() -> &'static [u8] {
+    static T: OnceLock<Vec<u8>> = OnceLock::new();
+    T.get_or_init(|| {
+        let g = gf();
+        let mut t = vec![0u8; 256 * 256];
+        for c in 1..=255u16 {
+            for x in 1..=255u16 {
+                let v = g.exp[g.log[c as usize] as usize + g.log[x as usize] as usize];
+                t[(c as usize) << 8 | x as usize] = v;
+            }
+        }
+        t
+    })
+}
+
 #[inline]
 pub fn gmul(a: u8, b: u8) -> u8 {
     if a == 0 || b == 0 {
@@ -51,13 +69,15 @@ pub fn add_mul(dst: &mut [u8], src: &[u8], c: u8) {
         return;
     }
     let n = dst.len().min(src.len());
-    let g = gf();
-    let lc = g.log[c as usize] as usize;
-    for i in 0..n {
-        let s = src[i];
-        if s != 0 {
-            dst[i] ^= g.exp[lc + g.log[s as usize] as usize];
+    if c == 1 {
+        for i in 0..n {
+            dst[i] ^= src[i];
         }
+        return;
+    }
+    let table = &mul_tables()[(c as usize) << 8..((c as usize) << 8) + 256];
+    for i in 0..n {
+        dst[i] ^= table[src[i] as usize];
     }
 }
 
@@ -71,12 +91,9 @@ pub fn scale(v: &mut [u8], c: u8) {
         }
         return;
     }
-    let g = gf();
-    let lc = g.log[c as usize] as usize;
+    let table = &mul_tables()[(c as usize) << 8..((c as usize) << 8) + 256];
     for x in v.iter_mut() {
-        if *x != 0 {
-            *x = g.exp[lc + g.log[*x as usize] as usize];
-        }
+        *x = table[*x as usize];
     }
 }
 

@@ -523,6 +523,122 @@ class _SplitPageState extends State<SplitPage> {
                     ],
                   ),
                 ),
+                AppCard(
+                  margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SectionHeader('最近判定'),
+                      const SizedBox(height: 8),
+                      if (s.recentDecisions.isEmpty)
+                        Text(
+                          '暂无（连接后按域名 / 地址的判定会记在这里）',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: YamabikoColors.muted(context),
+                          ),
+                        )
+                      else
+                        for (final d in s.recentDecisions.take(8))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    (d['host'] as String? ?? '').isNotEmpty
+                                        ? '${d['host']} · ${d['target']}'
+                                        : '${d['target']}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  _routeLabel(d['route'] as String? ?? ''),
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                    color: switch (d['route']) {
+                                      'direct' => YamabikoColors.green,
+                                      'block' => YamabikoColors.orange,
+                                      _ => YamabikoColors.muted(context),
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  '${d['age'] ?? 0}s',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: YamabikoColors.muted(context),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
+                AppCard(
+                  margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SectionHeader('实时连接'),
+                      const SizedBox(height: 8),
+                      if (s.liveFlows.isEmpty)
+                        Text(
+                          '当前没有 TCP 连接',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: YamabikoColors.muted(context),
+                          ),
+                        )
+                      else
+                        for (final f in s.liveFlows.take(10))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    (f['host'] as String? ?? '').isNotEmpty
+                                        ? '${f['host']} · ${f['target']}'
+                                        : '${f['target']}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  _routeLabel(f['route'] as String? ?? ''),
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: switch (f['route']) {
+                                      'direct' => YamabikoColors.green,
+                                      'block' => YamabikoColors.orange,
+                                      _ => YamabikoColors.muted(context),
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  '↑${_shortBytes(f['tx'])} ↓${_shortBytes(f['rx'])}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: YamabikoColors.muted(context),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
               ],
             );
           },
@@ -728,4 +844,21 @@ class _KV extends StatelessWidget {
       ],
     );
   }
+}
+
+String _routeLabel(String route) {
+  return switch (route) {
+    'direct' => '直连',
+    'tunnel' => '隧道',
+    'block' => '拦截',
+    'pending' => '判定中',
+    _ => route,
+  };
+}
+
+String _shortBytes(dynamic v) {
+  final n = (v as num?)?.toDouble() ?? 0;
+  if (n >= 1024 * 1024) return '${(n / (1024 * 1024)).toStringAsFixed(1)}M';
+  if (n >= 1024) return '${(n / 1024).toStringAsFixed(1)}K';
+  return n.toInt().toString();
 }

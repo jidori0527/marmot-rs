@@ -24,7 +24,7 @@ use crate::rules::{self, Action, RuleSet, Sniff};
 use crate::stream::Conn;
 
 const MTU: usize = 1500;
-const SOCK_BUF: usize = 64 * 1024;
+const SOCK_BUF: usize = 512 * 1024;
 const MAX_FLOWS: usize = 256;
 
 struct TunDev {
@@ -131,8 +131,17 @@ struct Flow {
     to_conn: Vec<u8>,
     /// Bytes read from the stream, waiting for room in the socket.
     to_app: Vec<u8>,
+    tx: u64,
+    rx: u64,
     app_fin: bool,
     far_fin: bool,
+}
+
+struct Decision {
+    at: StdInstant,
+    host: String,
+    target: String,
+    route: &'static str,
 }
 
 pub struct NetStack {
@@ -141,6 +150,7 @@ pub struct NetStack {
     sockets: SocketSet<'static>,
     t0: StdInstant,
     flows: Vec<Flow>,
+    decisions: VecDeque<Decision>,
     route: RouteCfg,
     rules: RuleSet,
     /// Whether the stack was given an IPv6 address (route.ipv6 = tunnel).
@@ -181,6 +191,7 @@ impl NetStack {
             sockets: SocketSet::new(vec![]),
             t0: StdInstant::now(),
             flows: Vec::new(),
+            decisions: VecDeque::new(),
             route: RouteCfg::default(),
             rules: RuleSet::default(),
             v6: local6.is_some(),
@@ -304,6 +315,8 @@ impl NetStack {
                     rport,
                     to_conn: Vec::new(),
                     to_app: Vec::new(),
+                    tx: 0,
+                    rx: 0,
                     app_fin: false,
                     far_fin: false,
                 });
@@ -326,6 +339,7 @@ impl NetStack {
         let rules = &self.rules;
         let sockets = &mut self.sockets;
         let flows = &mut self.flows;
+        let decisions = &mut self.decisions;
         let mut dead: Vec<usize> = Vec::new();
         let mut directs = 0u64;
         let mut d_tx = 0u64;
@@ -359,6 +373,7 @@ impl NetStack {
                     if let Sniff::Done(domain) = sniff {
                         f.decided = true;
                         f.domain = domain.clone();
+                        let host = f.domain.clone().unwrap_or_else(|| f.target.clone());
                         let by_rule = domain
                             .as_deref()
                             .and_then(|h| rules.domain(h))
@@ -366,16 +381,19 @@ impl NetStack {
                                 IpAddress::Ipv4(a) => rules.ipv4(a),
                                 _ => None,
                             });
-                        match by_rule {
+                        let took: &'static str = match by_rule {
                             Some(Action::Block) => {
                                 sock.abort();
+                                "block"
                             }
                             Some(Action::Direct) => {
                                 f.direct = Some(direct::dial(&f.target));
                                 directs += 1;
+                                "direct"
                             }
                             Some(Action::Tunnel) => {
                                 f.stream = conn.open(&f.target);
+                                "tunnel"
                             }
                             None => {
                                 let direct_hit = route.rule_mode
@@ -389,11 +407,22 @@ impl NetStack {
                                 if direct_hit {
                                     f.direct = Some(direct::dial(&f.target));
                                     directs += 1;
+                                    "direct"
                                 } else {
                                     f.stream = conn.open(&f.target);
+                                    "tunnel"
                                 }
                             }
+                        };
+                        if decisions.len() >= 64 {
+                            decisions.pop_front();
                         }
+                        decisions.push_back(Decision {
+                            at: now,
+                            host,
+                            target: f.target.clone(),
+                            route: took,
+                        });
                     }
                 }
             }
@@ -405,7 +434,10 @@ impl NetStack {
                     if let Some(tx) = d.to_net.as_ref() {
                         let n = f.to_conn.len() as u64;
                         match tx.send(std::mem::take(&mut f.to_conn)) {
-                            Ok(()) => d_tx += n,
+                            Ok(()) => {
+                                d_tx += n;
+                                f.tx += n;
+                            }
                             Err(e) => {
                                 f.to_conn = e.0;
                                 f.to_conn.clear();
@@ -418,6 +450,7 @@ impl NetStack {
             } else if f.stream != 0 && !f.to_conn.is_empty() {
                 let n = conn.write(f.stream, &f.to_conn, false);
                 f.to_conn.drain(..n);
+                f.tx += n as u64;
             }
             // App's FIN -> the path's write side.
             if (f.stream != 0 || f.direct.is_some())
@@ -442,6 +475,7 @@ impl NetStack {
                     match d.from_net.try_recv() {
                         Ok(b) => {
                             d_rx += b.len() as u64;
+                            f.rx += b.len() as u64;
                             f.to_app.extend_from_slice(&b);
                         }
                         Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -455,6 +489,7 @@ impl NetStack {
             } else {
                 if f.stream != 0 {
                     while let Some(d) = conn.read(f.stream) {
+                        f.rx += d.len() as u64;
                         f.to_app.extend_from_slice(&d);
                     }
                 }
@@ -495,6 +530,79 @@ impl NetStack {
     pub fn flows(&self) -> usize {
         self.flows.len()
     }
+
+    /// Live TCP flows for the split page: host (sniffed domain when there is
+    /// one), address:port, the route taken and bytes each way. JSON array.
+    pub fn flow_json(&self) -> String {
+        let mut out = String::from("[");
+        for (i, f) in self.flows.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let route = if !f.decided {
+                "pending"
+            } else if f.direct.is_some() {
+                "direct"
+            } else if f.stream != 0 {
+                "tunnel"
+            } else {
+                "block"
+            };
+            let host = f.domain.as_deref().unwrap_or("");
+            out.push_str("{\"host\":\"");
+            out.push_str(&json_esc(host));
+            out.push_str("\",\"target\":\"");
+            out.push_str(&json_esc(&f.target));
+            out.push_str("\",\"route\":\"");
+            out.push_str(route);
+            out.push_str("\",\"tx\":");
+            out.push_str(&f.tx.to_string());
+            out.push_str(",\"rx\":");
+            out.push_str(&f.rx.to_string());
+            out.push_str(",\"age\":");
+            out.push_str(&f.created.elapsed().as_secs().to_string());
+            out.push('}');
+        }
+        out.push(']');
+        out
+    }
+
+    /// The last 64 route decisions, newest first (json array).
+    pub fn decisions_json(&self) -> String {
+        let mut out = String::from("[");
+        for (i, d) in self.decisions.iter().rev().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"host\":\"");
+            out.push_str(&json_esc(&d.host));
+            out.push_str("\",\"target\":\"");
+            out.push_str(&json_esc(&d.target));
+            out.push_str("\",\"route\":\"");
+            out.push_str(d.route);
+            out.push_str("\",\"age\":");
+            out.push_str(&d.at.elapsed().as_secs().to_string());
+            out.push('}');
+        }
+        out.push(']');
+        out
+    }
+}
+
+fn json_esc(s: &str) -> String {
+    let mut o = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o
 }
 
 #[cfg(test)]

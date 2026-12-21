@@ -49,6 +49,8 @@ static S_DIRECTS: AtomicU64 = AtomicU64::new(0);
 static S_DIRECT_TX: AtomicU64 = AtomicU64::new(0);
 static S_DIRECT_RX: AtomicU64 = AtomicU64::new(0);
 static S_PATHS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static S_FLOWS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static S_DECISIONS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_ERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static LOGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -75,6 +77,12 @@ fn reset_stats() {
         *g = None;
     }
     if let Ok(mut g) = LOGS.lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = S_FLOWS_JSON.lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = S_DECISIONS_JSON.lock() {
         g.clear();
     }
 }
@@ -397,6 +405,13 @@ fn run_tun(
     let mut fetch_job: Option<fetch::FetchDrive> = None;
 
     let mut buf = [0u8; 4096];
+    // Drain the adapter in batches. One read per poll round was the old
+    // loop, and the poll + stats + smoltcp poll round cost more than the
+    // packet itself on a fast link. The fd is made non-blocking so the
+    // draining read stops at EAGAIN instead of sleeping on an empty queue.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL, 0) };
+    let nonblock = flags >= 0
+        && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == 0;
     let mut last_report = StdInstant::now();
     let mut last_paths_at = StdInstant::now() - Duration::from_secs(10);
     let mut in_pkts = 0u64;
@@ -440,7 +455,7 @@ fn run_tun(
                 }
             }
         }
-        let wait_ms = if net.flows() > 0 || fetch_job.is_some() { 10 } else { 50 };
+        let wait_ms = if net.flows() > 0 || fetch_job.is_some() { 10 } else { 250 };
         let mut fds: Vec<libc::pollfd> = Vec::with_capacity(1 + tunnel.path_count());
         fds.push(libc::pollfd {
             fd,
@@ -462,38 +477,58 @@ fn run_tun(
             break;
         }
         if fds[0].revents & libc::POLLIN != 0 {
-            let n = unsafe { libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
-            if n > 0 {
-                tx_bytes += n as u64;
-                let p = &buf[..n as usize];
-                let ver = p[0] >> 4;
-                let mut raw = false;
-                if ver == 6 {
-                    if local6.is_none() {
-                        // route.ipv6 at its default: IPv6 stays here.
-                        v6_skipped += 1;
-                    } else if net.input(p) {
-                        // Plain IPv6 TCP: the stack answers the app.
+            let mut tun_gone = false;
+            let mut batch = 0usize;
+            let mut read_more = true;
+            while read_more && batch < 64 {
+                let n = unsafe {
+                    libc::read(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+                };
+                if n > 0 {
+                    batch += 1;
+                    tx_bytes += n as u64;
+                    let p = &buf[..n as usize];
+                    let ver = p[0] >> 4;
+                    let mut raw = false;
+                    if ver == 6 {
+                        if local6.is_none() {
+                            // route.ipv6 at its default: IPv6 stays here.
+                            v6_skipped += 1;
+                        } else if net.input(p) {
+                            // Plain IPv6 TCP: the stack answers the app.
+                            tcp_in += 1;
+                        } else {
+                            // Extension headers, UDP, ICMPv6: to the exit's gateway.
+                            raw = true;
+                        }
+                    } else if ver == 4 && p.len() >= 20 && p[9] == 6 {
                         tcp_in += 1;
+                        net.input(p);
                     } else {
-                        // Extension headers, UDP, ICMPv6: to the exit's gateway.
                         raw = true;
                     }
-                } else if ver == 4 && p.len() >= 20 && p[9] == 6 {
-                    tcp_in += 1;
-                    net.input(p);
+                    if raw {
+                        in_pkts += 1;
+                        raw_tx_bytes += p.len() as u64;
+                        if let Err(e) = tunnel.send_ip(p) {
+                            log(&format!("send_ip: {e}"));
+                        }
+                    }
+                    read_more = nonblock;
+                } else if n == 0 {
+                    tun_gone = true; // the TUN is gone
+                    break;
                 } else {
-                    raw = true;
-                }
-                if raw {
-                    in_pkts += 1;
-                    raw_tx_bytes += p.len() as u64;
-                    if let Err(e) = tunnel.send_ip(p) {
-                        log(&format!("send_ip: {e}"));
+                    let e = std::io::Error::last_os_error();
+                    match e.kind() {
+                        std::io::ErrorKind::WouldBlock => read_more = false,
+                        std::io::ErrorKind::Interrupted => {}
+                        _ => read_more = false,
                     }
                 }
-            } else if n == 0 {
-                break; // the TUN is gone
+            }
+            if tun_gone {
+                break;
             }
         }
 
@@ -610,6 +645,12 @@ fn run_tun(
             last_paths_at = StdInstant::now();
             if let Ok(mut g) = S_PATHS_JSON.lock() {
                 *g = tunnel.paths_json();
+            }
+            if let Ok(mut g) = S_FLOWS_JSON.lock() {
+                *g = net.flow_json();
+            }
+            if let Ok(mut g) = S_DECISIONS_JSON.lock() {
+                *g = net.decisions_json();
             }
         }
         {
@@ -772,6 +813,30 @@ mod jni_api {
         _class: JClass,
     ) -> jni::sys::jstring {
         match env.new_string(super::stats_json()) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeFlows(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jstring {
+        let s = super::S_FLOWS_JSON.lock().map(|g| g.clone()).unwrap_or_default();
+        match env.new_string(if s.is_empty() { "[]".to_string() } else { s }) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeDecisions(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jstring {
+        let s = super::S_DECISIONS_JSON.lock().map(|g| g.clone()).unwrap_or_default();
+        match env.new_string(if s.is_empty() { "[]".to_string() } else { s }) {
             Ok(s) => s.into_raw(),
             Err(_) => std::ptr::null_mut(),
         }
