@@ -326,6 +326,18 @@ class _CustomRuleEntriesPageState extends State<CustomRuleEntriesPage> {
     return Scaffold(
       appBar: AppBar(
         title: Text('${set.name} · ${shown.length}/${all.length}'),
+        actions: [
+          IconButton(
+            onPressed: widget.store.busy
+                ? null
+                : () async {
+                    await widget.store.refreshAll();
+                    if (mounted) setState(() {});
+                  },
+            icon: const Icon(Icons.refresh),
+            tooltip: '重新下载',
+          ),
+        ],
       ),
       body: Column(
         children: [
