@@ -38,7 +38,7 @@ class YamabikoRustVpnService : VpnService() {
         }
         startForeground(1, buildNotification())
         val builder = Builder()
-            .setSession("Yamabiko Rust")
+            .setSession("Marmot Rust")
             .setMtu(1380)
         // 内网地址 (advanced network options): "a.b.c.d[/len]" (IPv4) and/or
         // ",fd09::2/64" (IPv6), comma separated; blank keeps 10.9.0.2/24. An
@@ -156,7 +156,7 @@ class YamabikoRustVpnService : VpnService() {
             NotificationChannel("tunnel", "Tunnel", NotificationManager.IMPORTANCE_LOW)
         )
         return Notification.Builder(this, "tunnel")
-            .setContentTitle("Yamabiko Rust")
+            .setContentTitle("Marmot Rust")
             .setContentText("tunnel up")
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setOngoing(true)

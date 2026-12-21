@@ -16,6 +16,8 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'custom_rule_sets.dart';
+import 'theme.dart';
+import 'update.dart';
 
 enum SplitMode { rule, global }
 
@@ -461,6 +463,8 @@ class AppState extends ChangeNotifier {
   final List<NodeConfig> nodes = [];
   String activeNodeId = '';
   String switchingTo = ''; // node name while a 正在切换 banner is up
+  ReleaseInfo? latestRelease;
+  bool _updateBusy = false;
   final Map<String, int> latency = {}; // server → ms of a look-handshake probe
 
   NodeConfig? get activeNode {
@@ -658,6 +662,22 @@ class AppState extends ChangeNotifier {
       _startTick();
     }
     notifyListeners();
+    unawaited(_checkUpdate());
+  }
+
+  Future<void> _checkUpdate() async {
+    if (_updateBusy || latestRelease != null) return;
+    _updateBusy = true;
+    try {
+      final info = await fetchLatestRelease();
+      if (info != null && compareVersions(info.version, kAppVersion) > 0) {
+        latestRelease = info;
+        notifyListeners();
+      }
+    } catch (_) {
+    } finally {
+      _updateBusy = false;
+    }
   }
 
   Future<void> _persistNodes() async {

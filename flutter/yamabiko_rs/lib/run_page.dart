@@ -10,6 +10,7 @@ import 'app_state.dart';
 import 'geo.dart';
 import 'logs_page.dart';
 import 'theme.dart';
+import 'update.dart';
 import 'widgets.dart';
 
 class RunPage extends StatefulWidget {
@@ -59,6 +60,8 @@ class _RunPageState extends State<RunPage> {
                   ),
                 ),
               const PageHeader(title: '仪表盘', trailing: ThemeToggle()),
+              if (s.latestRelease != null)
+                _UpdateBanner(info: s.latestRelease!),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.only(top: 4, bottom: 104),
@@ -97,6 +100,54 @@ String _detailsSummary(AppState s) {
   final st = s.stats;
   if (!s.isConnected || st == null || !st.hasLink) return '未运行';
   return '${st.rttMs.toStringAsFixed(0)} ms · 质量 ${_qualityOf(st.rttMs)}';
+}
+
+class _UpdateBanner extends StatelessWidget {
+  final ReleaseInfo info;
+  const _UpdateBanner({required this.info});
+
+  @override
+  Widget build(BuildContext context) {
+    return AppCard(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: () async {
+          final ok = await openExternal(info.url);
+          if (!ok && context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('没能打开浏览器，去 GitHub 找最新 Release')),
+            );
+          }
+        },
+        child: Row(
+          children: [
+            Icon(Icons.system_update_outlined, color: YamabikoColors.green),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '发现新版本 ${info.version}',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '点此打开 GitHub Release 下载',
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: YamabikoColors.muted(context),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(Icons.chevron_right, color: YamabikoColors.muted(context)),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _NoNodeCard extends StatelessWidget {
