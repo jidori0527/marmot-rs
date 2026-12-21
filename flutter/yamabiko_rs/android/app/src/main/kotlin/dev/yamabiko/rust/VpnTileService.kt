@@ -1,0 +1,62 @@
+package dev.yamabiko.rust
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.os.Build
+import android.service.quicksettings.Tile
+import android.service.quicksettings.TileService
+import java.lang.ref.WeakReference
+
+class VpnTileService : TileService() {
+    override fun onStartListening() {
+        super.onStartListening()
+        visible = WeakReference(this)
+        render()
+    }
+
+    override fun onStopListening() {
+        if (visible?.get() === this) visible = null
+        super.onStopListening()
+    }
+
+    private fun render() {
+        val tile = qsTile ?: return
+        tile.state = if (YamabikoRustVpnService.isUp) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.updateTile()
+    }
+
+    override fun onClick() {
+        super.onClick()
+        if (isLocked) unlockAndRun { toggle() } else toggle()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun toggle() {
+        if (YamabikoRustVpnService.isUp) {
+            stopService(Intent(this, YamabikoRustVpnService::class.java))
+            return
+        }
+        val intent = Intent(this, TileActionActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("background_mode", "transparent")
+        if (Build.VERSION.SDK_INT >= 34) {
+            startActivityAndCollapse(PendingIntent.getActivity(this, 0, intent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        } else {
+            startActivityAndCollapse(intent)
+        }
+    }
+
+    companion object {
+        private var visible: WeakReference<VpnTileService>? = null
+
+        fun refresh() {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { visible?.get()?.render() }
+        }
+    }
+}
+
+// Private entry point: the exported launcher must never accept a start command.
+class TileActionActivity : MainActivity() {
+    override fun getDartEntrypointFunctionName() = "startFromTile"
+}
