@@ -19,8 +19,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'material_stub.dart';
-import 'sp_stub.dart';
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'rule_set_convert.dart';
 
@@ -32,6 +32,7 @@ class CustomRuleSet {
   final String behavior; // domain | ipcidr
   final String verdict; // direct | proxy | block
   final bool enabled;
+  final Set<String> disabled; // canonical 'kind|value' entries turned off
 
   static const behaviors = ['domain', 'ipcidr'];
   static const verdicts = ['direct', 'proxy', 'block'];
@@ -42,6 +43,7 @@ class CustomRuleSet {
     required this.behavior,
     required this.verdict,
     this.enabled = true,
+    this.disabled = const {},
   });
 
   factory CustomRuleSet.fromJson(Object? raw) {
@@ -72,6 +74,9 @@ class CustomRuleSet {
       behavior: behavior,
       verdict: verdict,
       enabled: raw['enabled'] != false,
+      disabled: (raw['disabled'] is List)
+          ? Set<String>.from((raw['disabled'] as List).map((e) => '$e'))
+          : const {},
     );
   }
 
@@ -89,6 +94,7 @@ class CustomRuleSet {
     String? behavior,
     String? verdict,
     bool? enabled,
+    Set<String>? disabled,
   }) {
     return CustomRuleSet(
       url: url ?? this.url,
@@ -96,6 +102,7 @@ class CustomRuleSet {
       behavior: behavior ?? this.behavior,
       verdict: verdict ?? this.verdict,
       enabled: enabled ?? this.enabled,
+      disabled: disabled ?? this.disabled,
     );
   }
 
@@ -122,6 +129,15 @@ class CustomRuleSet {
   }
 
   bool get isIp => behavior == 'ipcidr';
+}
+
+/// One entry inside a downloaded rule set, for the per-domain switch UI.
+class RuleEntry {
+  final String kind; // suffix | exact | keyword | cidr
+  final String value;
+  final String key; // canonical 'kind|value'
+
+  const RuleEntry({required this.kind, required this.value, required this.key});
 }
 
 /// A downloaded and converted rule set, as persisted for the cores.
@@ -251,6 +267,111 @@ class CustomRuleSetStore {
 
   Future<void> persist() => _save();
 
+  /// The entries currently in a set's converted file, in display order.
+  List<RuleEntry> entriesOf(int index) {
+    if (index < 0 || index >= sets.length) return const [];
+    final set = sets[index];
+    final matches = files.where((x) => x.url == set.url).toList();
+    if (matches.isEmpty) return const [];
+    final f = matches.first;
+    if (f.path.isEmpty) return const [];
+    final file = File(f.path);
+    if (!file.existsSync()) return const [];
+    final out = <RuleEntry>[];
+    List<String> rawLines;
+    try {
+      rawLines = file.readAsLinesSync();
+    } catch (_) {
+      return const [];
+    }
+    for (final raw in rawLines) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      String? kind;
+      String? value;
+      if (format == RuleFormat.wire) {
+        final p = line.split('|');
+        if (p.length >= 3) {
+          kind = p[0];
+          value = p[1];
+        }
+      } else {
+        final p = line.split(',');
+        if (p.length >= 2) {
+          value = p[1].trim().toLowerCase();
+          kind = switch (p[0].trim().toUpperCase()) {
+            'DOMAIN-SUFFIX' => 'suffix',
+            'DOMAIN' => 'exact',
+            'DOMAIN-KEYWORD' => 'keyword',
+            'IP-CIDR' => 'cidr',
+            _ => null,
+          };
+        }
+      }
+      if (kind == null || value == null || value.isEmpty) continue;
+      final key = '$kind|$value';
+      out.add(RuleEntry(kind: kind, value: value, key: key));
+    }
+    return out;
+  }
+
+  /// Turn one entry of a set on/off and rebuild its file from the cached
+  /// download.  A turned-off entry is simply left out, so the name falls to
+  /// the other rules or the default path (tunnel).
+  Future<void> setEntryEnabled(int index, String key, bool enabled) async {
+    if (index < 0 || index >= sets.length) return;
+    final set = sets[index];
+    if (!set.enabled) return;
+    final next = {...set.disabled};
+    if (enabled) {
+      next.remove(key);
+    } else {
+      next.add(key);
+    }
+    sets = [...sets];
+    sets[index] = set.copyWith(disabled: next);
+    final dir = await filesDir();
+    if (dir.isEmpty) return;
+    final folder = '$dir/custom_rule_sets';
+    final ext = format == RuleFormat.wire ? 'txt' : 'list';
+    final base = '$folder/${_hash(set.url)}';
+    final rawFile = File('$base.raw');
+    if (!rawFile.existsSync()) return;
+    String rawBody;
+    try {
+      rawBody = rawFile.readAsStringSync();
+    } catch (_) {
+      return;
+    }
+    final lines = convert(rawBody, sets[index], format);
+    final out = File('$base.$ext');
+    final nextFiles = [...files];
+    final fi = nextFiles.indexWhere((f) => f.url == set.url);
+    if (lines.isEmpty) {
+      // Every entry switched off: drop the file and the rule set from the
+      // config rather than hand the core an empty list (both cores reject one).
+      if (out.existsSync()) out.deleteSync();
+      if (fi >= 0) nextFiles.removeAt(fi);
+    } else {
+      out.writeAsStringSync('${lines.join('\n')}\n', flush: true);
+      final entry = CustomRuleSetFile(
+        url: set.url,
+        path: '$base.$ext',
+        verdict: set.verdict,
+        behavior: set.behavior,
+        count: lines.length,
+      );
+      if (fi >= 0) {
+        nextFiles[fi] = entry;
+      } else {
+        nextFiles.add(entry);
+      }
+    }
+    files = nextFiles;
+    await _save();
+    await onChanged?.call();
+  }
+
   Future<void> add(CustomRuleSet set) async {
     sets = [...sets, set];
     await _save();
@@ -354,8 +475,8 @@ class CustomRuleSetStore {
         }
         final lines = convert(body, set, format);
         if (lines.isEmpty) {
-          errors.add('${set.name}: 没有可用的规则');
-          continue;
+          if (set.disabled.isEmpty) errors.add('${set.name}: 没有可用的规则');
+          continue; // all entries switched off: drop the rule set for now
         }
         final out = File(path);
         out.writeAsStringSync('${lines.join('\n')}\n', flush: true);
@@ -395,6 +516,7 @@ class CustomRuleSetStore {
     behavior: set.behavior,
     verdict: set.verdict,
     format: format,
+    disabled: set.disabled,
   );
 
   static String _hash(String s) {

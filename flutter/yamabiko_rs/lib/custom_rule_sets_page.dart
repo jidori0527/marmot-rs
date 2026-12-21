@@ -3,7 +3,7 @@
 // (domain / ipcidr), a target (direct / proxy / block), plus a manual refresh
 // and a default target for new sets.
 
-import 'material_stub.dart';
+import 'package:flutter/material.dart';
 
 import 'custom_rule_sets.dart';
 
@@ -232,6 +232,15 @@ class _CustomRuleSetsPageState extends State<CustomRuleSetsPage> {
           for (var i = 0; i < _store.sets.length; i++)
             Card(
               child: ListTile(
+                onTap: () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          CustomRuleEntriesPage(store: _store, index: i),
+                    ),
+                  );
+                  if (mounted) setState(() {});
+                },
                 title: Text(
                   _store.sets[i].name,
                   maxLines: 1,
@@ -280,6 +289,76 @@ class _CustomRuleSetsPageState extends State<CustomRuleSetsPage> {
               padding: const EdgeInsets.all(12),
               child: Text('上次更新：${_store.lastError}'),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Per-entry switches for one rule set.  Turning an entry off removes it from
+/// the generated list; the name then falls to the other rules or the default
+/// path (tunnel).
+class CustomRuleEntriesPage extends StatefulWidget {
+  final CustomRuleSetStore store;
+  final int index;
+
+  const CustomRuleEntriesPage({
+    super.key,
+    required this.store,
+    required this.index,
+  });
+
+  @override
+  State<CustomRuleEntriesPage> createState() => _CustomRuleEntriesPageState();
+}
+
+class _CustomRuleEntriesPageState extends State<CustomRuleEntriesPage> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final set = widget.store.sets[widget.index];
+    final all = widget.store.entriesOf(widget.index);
+    final q = _query.trim().toLowerCase();
+    final shown = q.isEmpty
+        ? all
+        : all.where((e) => e.value.contains(q)).toList();
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('${set.name} · ${shown.length}/${all.length}'),
+      ),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: TextField(
+              autofocus: false,
+              decoration: const InputDecoration(
+                prefixIcon: Icon(Icons.search),
+                hintText: '搜索域名 / IP',
+                isDense: true,
+              ),
+              onChanged: (v) => setState(() => _query = v),
+            ),
+          ),
+          Expanded(
+            child: ListView.builder(
+              itemCount: shown.length,
+              itemBuilder: (context, i) {
+                final e = shown[i];
+                final on = !set.disabled.contains(e.key);
+                return SwitchListTile(
+                  value: on,
+                  title: Text(e.value),
+                  subtitle: Text(e.kind),
+                  onChanged: (v) async {
+                    await widget.store.setEntryEnabled(widget.index, e.key, v);
+                    if (mounted) setState(() {});
+                  },
+                );
+              },
+            ),
+          ),
         ],
       ),
     );
