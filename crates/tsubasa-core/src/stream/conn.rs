@@ -2756,7 +2756,7 @@ impl Conn {
     }
 
     fn stripe_count(&mut self, s: &StripeRef, packets: usize, repairs: usize, settled: u64) {
-        {
+        let whole = {
             let mut sb = s.borrow_mut();
             sb.got = std::cmp::min(packets as i64, sb.k);
             sb.rep_got = repairs as i64;
@@ -2767,6 +2767,18 @@ impl Conn {
                 - search_first(&sb.members, |m| m.borrow().pn >= settled) as i64;
             sb.rep_fly = sb.reps.len() as i64
                 - search_first(&sb.reps, |m| m.borrow().pn >= settled) as i64;
+            sb.got == sb.k
+        };
+        if whole {
+            // 300.07: a count that is the stripe's whole acknowledges what its
+            // packets carried, even when the report does not call it whole
+            // (the far end has not heard how many packets it has). Without
+            // this a stream closed behind a lost packet was kept for the
+            // connection's whole life.
+            let members = s.borrow().members.clone();
+            for m in &members {
+                self.member_in(m);
+            }
         }
         self.touch(s);
     }
@@ -3094,6 +3106,82 @@ mod tests {
         assert!(
             cs.rebuilt + ss.rebuilt > 0,
             "no packet was rebuilt from repairs under 25% loss"
+        );
+    }
+
+    /// 300.07: a report that says the far end holds a stripe's every packet
+    /// (by count, not as whole — it has not heard how many the stripe has)
+    /// acknowledges what those packets carried. Before the fix a stream closed
+    /// behind a lost packet kept its bytes and end unacknowledged, and was
+    /// kept for as long as the connection lived.
+    #[test]
+    fn stripe_held_by_count_acknowledges_what_it_carried() {
+        let now = Instant::now();
+        let mut c = Conn::new(Config {
+            client: true,
+            ..Config::default()
+        });
+        let id = c.open("x:1");
+        assert_ne!(id, 0);
+        let strand = c.streams.get(&id).unwrap().clone();
+        {
+            let mut sb = strand.borrow_mut();
+            sb.unacked = 2400;
+            sb.write_closed = true;
+            sb.fin_sent = true;
+            sb.fin_recv = true;
+            sb.recv_fin_off = 0;
+        }
+        let p = Rc::new(RefCell::new(SentPacket {
+            pn: 7,
+            at: now,
+            size: 2420,
+            frames: vec![SentFrame {
+                typ: F_STREAM,
+                id,
+                off: 0,
+                len: 2400,
+                fin: true,
+                ..Default::default()
+            }],
+            delivered: 0,
+            delivered_at: None,
+            first_sent_at: None,
+            app_limited: false,
+            phase: 0,
+            cycle: 0,
+            mark: 7,
+            st: None,
+            repair: false,
+            b: None,
+            must: true,
+            r#in: false,
+        }));
+        let st: StripeRef = Rc::new(RefCell::new(Stripe {
+            first: 7,
+            span: 0,
+            k: 1,
+            members: vec![p.clone()],
+            closed: true,
+            ..Default::default()
+        }));
+
+        // A count short of the stripe's acknowledges nothing.
+        c.stripe_count(&st, 0, 0, 0);
+        assert!(!p.borrow().r#in);
+        assert_eq!(strand.borrow().unacked, 2400);
+
+        // The count is the stripe's whole: the STREAM frame's bytes and its
+        // end are acknowledged, though the report did not call it whole.
+        c.stripe_count(&st, 1, 0, 0);
+        assert!(p.borrow().r#in, "the packet is at the far end");
+        assert_eq!(strand.borrow().unacked, 0, "the bytes are acknowledged");
+        assert!(strand.borrow().fin_acked, "the end is acknowledged");
+        assert_eq!(st.borrow().got, 1);
+        c.reap(now);
+        assert!(
+            c.streams.is_empty(),
+            "the stream is let go once both ends close it"
         );
     }
 }
