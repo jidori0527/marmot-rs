@@ -8,7 +8,7 @@
 //! the stack was given an IPv6 address (route.ipv6 = tunnel, as yamabiko
 //! 300.04); IPv6 without one is refused by the caller.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant as StdInstant};
 
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
@@ -133,6 +133,8 @@ struct Flow {
     to_app: Vec<u8>,
     tx: u64,
     rx: u64,
+    booked_tx: u64,
+    booked_rx: u64,
     app_fin: bool,
     far_fin: bool,
 }
@@ -151,6 +153,7 @@ pub struct NetStack {
     t0: StdInstant,
     flows: Vec<Flow>,
     decisions: VecDeque<Decision>,
+    host_bytes: HashMap<String, (u64, u64)>,
     route: RouteCfg,
     rules: RuleSet,
     /// Whether the stack was given an IPv6 address (route.ipv6 = tunnel).
@@ -192,6 +195,7 @@ impl NetStack {
             t0: StdInstant::now(),
             flows: Vec::new(),
             decisions: VecDeque::new(),
+            host_bytes: HashMap::new(),
             route: RouteCfg::default(),
             rules: RuleSet::default(),
             v6: local6.is_some(),
@@ -317,6 +321,8 @@ impl NetStack {
                     to_app: Vec::new(),
                     tx: 0,
                     rx: 0,
+                    booked_tx: 0,
+                    booked_rx: 0,
                     app_fin: false,
                     far_fin: false,
                 });
@@ -340,6 +346,7 @@ impl NetStack {
         let sockets = &mut self.sockets;
         let flows = &mut self.flows;
         let decisions = &mut self.decisions;
+        let host_bytes = &mut self.host_bytes;
         let mut dead: Vec<usize> = Vec::new();
         let mut directs = 0u64;
         let mut d_tx = 0u64;
@@ -517,6 +524,21 @@ impl NetStack {
                 dead.push(i);
             }
         }
+        for f in flows.iter_mut() {
+            let dtx = f.tx - f.booked_tx;
+            let drx = f.rx - f.booked_rx;
+            if dtx != 0 || drx != 0 {
+                let key = f
+                    .domain
+                    .clone()
+                    .unwrap_or_else(|| f.target.clone());
+                let e = host_bytes.entry(key).or_insert((0, 0));
+                e.0 += dtx;
+                e.1 += drx;
+                f.booked_tx = f.tx;
+                f.booked_rx = f.rx;
+            }
+        }
         for &i in dead.iter().rev() {
             let f = self.flows.remove(i);
             self.sockets.remove(f.handle);
@@ -561,6 +583,28 @@ impl NetStack {
             out.push_str(&f.rx.to_string());
             out.push_str(",\"age\":");
             out.push_str(&f.created.elapsed().as_secs().to_string());
+            out.push('}');
+        }
+        out.push(']');
+        out
+    }
+
+    /// This session's bytes per host (sniffed domain, or address:port),
+    /// heaviest first (json array, at most 20).
+    pub fn hosts_json(&self) -> String {
+        let mut rows: Vec<(&String, &(u64, u64))> = self.host_bytes.iter().collect();
+        rows.sort_by(|a, b| (b.1).0.cmp(&(a.1).0));
+        let mut out = String::from("[");
+        for (i, (h, (tx, rx))) in rows.into_iter().take(20).enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"host\":\"");
+            out.push_str(&json_esc(h));
+            out.push_str("\",\"tx\":");
+            out.push_str(&tx.to_string());
+            out.push_str(",\"rx\":");
+            out.push_str(&rx.to_string());
             out.push('}');
         }
         out.push(']');

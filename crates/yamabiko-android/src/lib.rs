@@ -51,6 +51,7 @@ static S_DIRECT_RX: AtomicU64 = AtomicU64::new(0);
 static S_PATHS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_FLOWS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_DECISIONS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static S_HOSTS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_ERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static LOGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -83,6 +84,9 @@ fn reset_stats() {
         g.clear();
     }
     if let Ok(mut g) = S_DECISIONS_JSON.lock() {
+        g.clear();
+    }
+    if let Ok(mut g) = S_HOSTS_JSON.lock() {
         g.clear();
     }
 }
@@ -652,6 +656,9 @@ fn run_tun(
             if let Ok(mut g) = S_DECISIONS_JSON.lock() {
                 *g = net.decisions_json();
             }
+            if let Ok(mut g) = S_HOSTS_JSON.lock() {
+                *g = net.hosts_json();
+            }
         }
         {
             let st = conn.stats();
@@ -836,6 +843,18 @@ mod jni_api {
         _class: JClass,
     ) -> jni::sys::jstring {
         let s = super::S_DECISIONS_JSON.lock().map(|g| g.clone()).unwrap_or_default();
+        match env.new_string(if s.is_empty() { "[]".to_string() } else { s }) {
+            Ok(s) => s.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeHosts(
+        env: JNIEnv,
+        _class: JClass,
+    ) -> jni::sys::jstring {
+        let s = super::S_HOSTS_JSON.lock().map(|g| g.clone()).unwrap_or_default();
         match env.new_string(if s.is_empty() { "[]".to_string() } else { s }) {
             Ok(s) => s.into_raw(),
             Err(_) => std::ptr::null_mut(),
