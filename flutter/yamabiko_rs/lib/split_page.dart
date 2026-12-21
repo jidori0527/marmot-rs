@@ -639,6 +639,49 @@ class _SplitPageState extends State<SplitPage> {
                     ],
                   ),
                 ),
+                AppCard(
+                  margin: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SectionHeader('本次按域名流量'),
+                      const SizedBox(height: 8),
+                      if (s.hostBytes.isEmpty)
+                        Text(
+                          '连接后按域名汇总收发字节',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: YamabikoColors.muted(context),
+                          ),
+                        )
+                      else
+                        for (final h in s.hostBytes.take(8))
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 6),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${h['host']}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 12),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  '↑${_shortBytes(h['tx'])} ↓${_shortBytes(h['rx'])}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: YamabikoColors.muted(context),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
               ],
             );
           },

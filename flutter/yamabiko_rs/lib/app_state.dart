@@ -500,6 +500,7 @@ class AppState extends ChangeNotifier {
   /// 实时连接与最近判定：核心每 0.5 s 刷新一次 JSON，界面 2 s 取一次。
   List<Map<String, dynamic>> liveFlows = const [];
   List<Map<String, dynamic>> recentDecisions = const [];
+  List<Map<String, dynamic>> hostBytes = const [];
 
   bool get isConnected => running && (stats?.up ?? false);
   int get totalBytesUp => stats?.txBytes ?? 0;
@@ -1366,8 +1367,10 @@ class AppState extends ChangeNotifier {
         try {
           final fj = await _ch.invokeMethod<String>('flows') ?? '[]';
           final dj = await _ch.invokeMethod<String>('decisions') ?? '[]';
+          final hj = await _ch.invokeMethod<String>('hosts') ?? '[]';
           liveFlows = _decodeRows(fj);
           recentDecisions = _decodeRows(dj);
+          hostBytes = _decodeRows(hj);
         } catch (_) {}
       }
       final active = await _ch.invokeMethod<bool>('vpnActive') ?? false;
@@ -1378,6 +1381,7 @@ class AppState extends ChangeNotifier {
         if (s != null && s.err.isNotEmpty) lastError = s.err;
         stats = null;
         liveFlows = const [];
+        hostBytes = const [];
         _resetSpeed();
       }
     } catch (_) {}

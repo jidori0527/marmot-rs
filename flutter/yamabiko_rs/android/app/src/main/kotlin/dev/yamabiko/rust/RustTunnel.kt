@@ -35,6 +35,9 @@ object RustTunnel {
     /** The last 64 route decisions as a JSON array, newest first. */
     external fun nativeDecisions(): String
 
+    /** This session's bytes per host, heaviest first. */
+    external fun nativeHosts(): String
+
     /** The core's ring of recent log lines, one per line. */
     external fun nativeLogs(): String?
 
