@@ -271,6 +271,15 @@ class SegmentedControl<T> extends StatelessWidget {
           borderRadius: BorderRadius.circular(
             22 * Design.instance.tokens.radius,
           ),
+          // 未选中的分段也要有细描边；之前只剩文字，浅色模式下边界消失。
+          border: Border.all(
+            color: selected
+                ? Colors.white.withValues(alpha: 0.28)
+                : (dark
+                      ? Colors.white.withValues(alpha: 0.16)
+                      : Colors.black.withValues(alpha: 0.12)),
+            width: 1,
+          ),
         ),
         child: Text(
           labels[i],

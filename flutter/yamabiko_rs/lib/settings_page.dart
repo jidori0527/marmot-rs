@@ -454,14 +454,6 @@ class _PaletteDot extends StatelessWidget {
                   color: selected ? Colors.white : Colors.transparent,
                   width: 3,
                 ),
-                boxShadow: selected
-                    ? [
-                        BoxShadow(
-                          color: color.withValues(alpha: 0.45),
-                          blurRadius: 10,
-                        ),
-                      ]
-                    : null,
               ),
               child: selected
                   ? const Icon(Icons.check, size: 16, color: Colors.white)
