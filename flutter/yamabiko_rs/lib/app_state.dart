@@ -630,6 +630,9 @@ class AppState extends ChangeNotifier {
   void setForeground(bool f) {
     if (_foreground == f) return;
     _foreground = f;
+    try {
+      _ch.invokeMethod('setForeground', f);
+    } catch (_) {}
     if (f) {
       if (running) {
         _startTick();

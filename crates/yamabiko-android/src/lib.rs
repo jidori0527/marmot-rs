@@ -52,6 +52,7 @@ static S_PATHS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::ne
 static S_FLOWS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_DECISIONS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_HOSTS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static S_FOREGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static S_ERR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 static LOGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -431,7 +432,13 @@ fn run_tun(
     let mut raw_tx_bytes = 0u64;
     let mut raw_rx_bytes = 0u64;
     loop {
-        if last_report.elapsed() >= Duration::from_secs(5) {
+        if last_report.elapsed()
+            >= if S_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed) {
+                Duration::from_secs(5)
+            } else {
+                Duration::from_secs(30)
+            }
+        {
             last_report = StdInstant::now();
             log(&format!(
                 "stats: tun_in={} tun_out={} v6_skipped={} v6_flows={} tcp_in={} flows={} direct={} sfx={} sfrx={} sent={} recv={}",
@@ -459,7 +466,14 @@ fn run_tun(
                 }
             }
         }
-        let wait_ms = if net.flows() > 0 || fetch_job.is_some() { 10 } else { 250 };
+        let fg = S_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed);
+        let wait_ms = if net.flows() > 0 || fetch_job.is_some() {
+            10
+        } else if fg {
+            250
+        } else {
+            1000
+        };
         let mut fds: Vec<libc::pollfd> = Vec::with_capacity(1 + tunnel.path_count());
         fds.push(libc::pollfd {
             fd,
@@ -645,7 +659,12 @@ fn run_tun(
         S_SFRX_BYTES.store(sfrx_bytes, Ordering::Relaxed);
         S_RAW_TX_BYTES.store(raw_tx_bytes, Ordering::Relaxed);
         S_RAW_RX_BYTES.store(raw_rx_bytes, Ordering::Relaxed);
-        if last_paths_at.elapsed() >= Duration::from_millis(500) {
+        let json_ms = if S_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed) {
+            500
+        } else {
+            2000
+        };
+        if last_paths_at.elapsed() >= Duration::from_millis(json_ms) {
             last_paths_at = StdInstant::now();
             if let Ok(mut g) = S_PATHS_JSON.lock() {
                 *g = tunnel.paths_json();
@@ -847,6 +866,15 @@ mod jni_api {
             Ok(s) => s.into_raw(),
             Err(_) => std::ptr::null_mut(),
         }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_dev_yamabiko_rust_RustTunnel_nativeSetForeground(
+        _env: JNIEnv,
+        _class: JClass,
+        on: jni::sys::jboolean,
+    ) {
+        super::S_FOREGROUND.store(on != 0, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[no_mangle]
