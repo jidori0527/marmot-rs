@@ -4,11 +4,16 @@ import android.app.Activity
 import android.app.DownloadManager
 import android.content.Intent
 import android.net.Uri
+import android.net.ConnectivityManager
 import android.net.VpnService
+import android.os.Build
 import android.os.Environment
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.net.InetSocketAddress
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Flutter shell + the `yamabiko_rs` channel: starts and reads the Rust tunnel. */
 open class MainActivity : FlutterActivity() {
@@ -132,6 +137,13 @@ open class MainActivity : FlutterActivity() {
                     "flows" -> result.success(RustTunnel.nativeFlows())
                     "decisions" -> result.success(RustTunnel.nativeDecisions())
                     "hosts" -> result.success(RustTunnel.nativeHosts())
+                    "appTraffic" -> {
+                        try {
+                            result.success(appTrafficJson())
+                        } catch (e: Exception) {
+                            result.success("[]")
+                        }
+                    }
                     "logs" -> result.success(RustTunnel.nativeLogs() ?: "")
                     "chnrouteInfo" -> result.success(RustTunnel.nativeChnrouteInfo() ?: "")
                     "countries" -> result.success(RustTunnel.nativeCountries() ?: "[]")
@@ -196,6 +208,92 @@ open class MainActivity : FlutterActivity() {
             }
     }
 
+    /** Per-app bytes from the core's live flows, attributed by Android owner UID. */
+    private fun appTrafficJson(): String {
+        if (!YamabikoRustVpnService.isUp) {
+            appSeen.clear()
+            appTotals.clear()
+            appNames.clear()
+            return "[]"
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return "[]"
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+        val pm = packageManager
+        val rows = mutableListOf<JSONObject>()
+        val flows = try {
+            JSONArray(RustTunnel.nativeFlows())
+        } catch (_: Throwable) {
+            JSONArray()
+        }
+        for (i in 0 until flows.length()) {
+            val f = flows.optJSONObject(i) ?: continue
+            val local = f.optString("local")
+            val remote = f.optString("remote").ifEmpty { f.optString("target") }
+            if (local.isEmpty() || remote.isEmpty()) continue
+            val key = "$local|$remote"
+            val tx = f.optLong("tx")
+            val rx = f.optLong("rx")
+            val prev = appSeen[key]
+            val dtx = if (prev == null) tx else (tx - prev[0]).coerceAtLeast(0)
+            val drx = if (prev == null) rx else (rx - prev[1]).coerceAtLeast(0)
+            appSeen[key] = longArrayOf(tx, rx)
+            if (dtx == 0L && drx == 0L) continue
+            val uid = try {
+                val l = hostPort(local)
+                val r = hostPort(remote)
+                cm.getConnectionOwnerUid(
+                    6,
+                    InetSocketAddress(l.first, l.second),
+                    InetSocketAddress(r.first, r.second)
+                )
+            } catch (_: Throwable) {
+                -1
+            }
+            if (uid < 0) continue
+            val tot = appTotals.getOrPut(uid) { longArrayOf(0, 0) }
+            tot[0] += dtx
+            tot[1] += drx
+        }
+        for ((uid, tot) in appTotals) {
+            if (tot[0] + tot[1] <= 0) continue
+            val label = appNames.getOrPut(uid) {
+                try {
+                    val pkg = pm.getPackagesForUid(uid)?.firstOrNull()
+                    if (pkg == null) "" else {
+                        try {
+                            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+                        } catch (_: Throwable) {
+                            pkg
+                        }
+                    }
+                } catch (_: Throwable) {
+                    ""
+                }
+            }
+            val pkg = try {
+                pm.getPackagesForUid(uid)?.firstOrNull() ?: ""
+            } catch (_: Throwable) {
+                ""
+            }
+            rows.add(
+                JSONObject()
+                    .put("package", pkg)
+                    .put("label", label.ifEmpty { pkg })
+                    .put("tx", tot[0])
+                    .put("rx", tot[1])
+            )
+        }
+        rows.sortByDescending { it.optLong("tx") + it.optLong("rx") }
+        return JSONArray(rows.take(8)).toString()
+    }
+
+    private fun hostPort(s: String): Pair<String, Int> {
+        val i = s.lastIndexOf(':')
+        if (i <= 0) return Pair(s, 0)
+        val host = s.substring(0, i).trim('[', ']')
+        return Pair(host, s.substring(i + 1).toIntOrNull() ?: 0)
+    }
+
     private fun startTunnel(
         server: String,
         password: String,
@@ -250,5 +348,8 @@ open class MainActivity : FlutterActivity() {
 
     companion object {
         private const val REQ_VPN = 7
+        private val appSeen = mutableMapOf<String, LongArray>()
+        private val appTotals = mutableMapOf<Int, LongArray>()
+        private val appNames = mutableMapOf<Int, String>()
     }
 }

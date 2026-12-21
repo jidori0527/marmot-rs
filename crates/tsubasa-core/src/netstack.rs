@@ -156,6 +156,8 @@ pub struct NetStack {
     host_bytes: HashMap<String, (u64, u64)>,
     route: RouteCfg,
     rules: RuleSet,
+    /// The stack's own IPv4 address; flows get their local endpoint from it.
+    local: Ipv4Address,
     /// Whether the stack was given an IPv6 address (route.ipv6 = tunnel).
     v6: bool,
     sixes: u64,
@@ -198,6 +200,7 @@ impl NetStack {
             host_bytes: HashMap::new(),
             route: RouteCfg::default(),
             rules: RuleSet::default(),
+            local: ip,
             v6: local6.is_some(),
             sixes: 0,
             directs: 0,
@@ -573,6 +576,10 @@ impl NetStack {
             let host = f.domain.as_deref().unwrap_or("");
             out.push_str("{\"host\":\"");
             out.push_str(&json_esc(host));
+            out.push_str("\",\"proto\":\"tcp\",\"local\":\"");
+            out.push_str(&format!("{}:{}", self.local, f.lport));
+            out.push_str("\",\"remote\":\"");
+            out.push_str(&json_esc(&f.target));
             out.push_str("\",\"target\":\"");
             out.push_str(&json_esc(&f.target));
             out.push_str("\",\"route\":\"");
