@@ -1,8 +1,8 @@
-# 功能对照：trial 2.9.26 → yamabiko-rs 0.8.0
+# 功能对照：trial 2.9.26 → yamabiko-rs 0.10.0
 
-## 0.9.0：iOS（Rust core + SwiftUI + NetworkExtension）
+## 0.10.0：iOS（Rust core + SwiftUI + NetworkExtension）
 
-- `crates/yamabiko-ios`：C ABI `ym_start / ym_wait_ready / ym_input / ym_take / ym_stop / ym_stats / ym_logs`，复用 `NetStack`、`Tunnel`、`Conn`；NetworkExtension 的 packetFlow 由 Swift 喂包/取包。
+- `crates/yamabiko-ios`：C ABI `ym_start_ex / ym_wait_ready / ym_input / ym_take / ym_stop / ym_stats / ym_logs / ym_probe_name`，复用 `NetStack`、`Tunnel`、`Conn`、lanes 与 DNS desk；NetworkExtension 的 packetFlow 由 Swift 喂包/取包。
 - `ios/`：SwiftUI 应用 + `MarmotTunnel` 扩展 + XcodeGen `project.yml`；`.github/workflows/ios.yml` 在 macOS CI 编译 Rust `aarch64-apple-ios` staticlib、archive、打 unsigned IPA。
 - CI run `50875990244` 成功；IPA 内 `PlugIns/MarmotTunnel.appex` 存在，主二进制 arm64，Rust 符号已链入。
 - 注意：`packet-tunnel-provider` 需要带 entitlement 的签名；unsigned IPA 只能作为重签名源，免费 Apple ID 不能签 VPN 扩展。
