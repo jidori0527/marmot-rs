@@ -27,6 +27,17 @@ pub const MAX_PATHS: usize = 8;
 const SEND_KEEP: usize = 512;
 const LOSS_TAU_S: f64 = 15.0;
 
+/// One chain segment's status (frame 0x0b), as propagated downstream.
+#[derive(Clone, Debug)]
+pub struct HopStat {
+    pub hop: u8,
+    pub rtt_ms: u16,
+    pub loss_q: u16,
+    pub kbps: u32,
+    pub low: u16,
+    pub high: u16,
+}
+
 /// What one path looks like to the UI (trial's PathStat JSON).
 #[derive(Clone, Debug)]
 pub struct PathStat {
@@ -160,6 +171,7 @@ pub struct Tunnel {
     epoch: Instant,
     rr: usize,
     paths: Vec<PathState>,
+    hops: Vec<HopStat>,
 }
 
 impl Tunnel {
@@ -296,6 +308,7 @@ impl Tunnel {
             epoch: now,
             rr: 0,
             paths: states,
+            hops: Vec::new(),
         })
     }
 
@@ -331,8 +344,24 @@ impl Tunnel {
         out
     }
 
-    /// The `paths` array the app's stats JSON carries (same field names as
-    /// the Go core's pathsJSON).
+    /// The `hops` array (chain segments, frame 0x0b), as the stats JSON
+    /// carries it (same field names as the Go core's hops).
+    pub fn hops_json(&self) -> String {
+        let mut out = String::from("[");
+        for (i, h) in self.hops.iter().enumerate() {
+            if i > 0 { out.push(','); }
+            out.push_str(&format!(
+                "{{\"hop\":{},\"rtt_ms\":{},\"loss_pct\":{:.2},\"btlbw_mbps\":{:.2}}}",
+                h.hop,
+                h.rtt_ms,
+                h.loss_q as f64 / 65535.0 * 100.0,
+                h.kbps as f64 / 1000.0,
+            ));
+        }
+        out.push(']');
+        out
+    }
+
     pub fn paths_json(&self) -> String {
         let mut s = String::from("[");
         for (i, p) in self.path_stats().iter().enumerate() {
@@ -589,6 +618,22 @@ impl Tunnel {
                     let now = Instant::now();
                     self.paths[p].on_ack(counter, packets, bytes, held, now);
                 }
+            }
+            Frame::Status {
+                hop,
+                rtt_ms,
+                loss,
+                rate_kbps,
+                low,
+                high,
+            } => {
+                let h = HopStat { hop, rtt_ms, loss_q: loss, kbps: rate_kbps, low, high };
+                if let Some(slot) = self.hops.iter_mut().find(|x| x.hop == hop) {
+                    *slot = h;
+                } else {
+                    self.hops.push(h);
+                }
+                self.hops.sort_by_key(|x| x.hop);
             }
             Frame::Keepalive { .. } => {
                 // answer with a bare keepalive on the path it came in on, so

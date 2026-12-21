@@ -49,6 +49,7 @@ static S_DIRECTS: AtomicU64 = AtomicU64::new(0);
 static S_DIRECT_TX: AtomicU64 = AtomicU64::new(0);
 static S_DIRECT_RX: AtomicU64 = AtomicU64::new(0);
 static S_PATHS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static S_HOPS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_FLOWS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_DECISIONS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 static S_HOSTS_JSON: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
@@ -99,6 +100,9 @@ fn reset_stats() {
     if let Ok(mut g) = S_OWNERS_PENDING.lock() {
         g.clear();
     }
+    if let Ok(mut g) = S_HOPS_JSON.lock() {
+        g.clear();
+    }
     if let Ok(mut g) = S_OWNERS_UPDATE.lock() {
         *g = None;
     }
@@ -122,13 +126,15 @@ fn json_escape(s: &str) -> String {
 pub fn stats_json() -> String {
     let paths = S_PATHS_JSON.lock().map(|g| g.clone()).unwrap_or_default();
     let paths = if paths.is_empty() { "[]".to_string() } else { paths };
+    let hops = S_HOPS_JSON.lock().map(|g| g.clone()).unwrap_or_default();
+    let hops = if hops.is_empty() { "[]".to_string() } else { hops };
     let err = S_ERR
         .lock()
         .ok()
         .and_then(|g| g.clone())
         .unwrap_or_default();
     format!(
-        "{{\"up\":{},\"session\":\"{:08x}\",\"paths\":{},\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"six_flows\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"err\":\"{}\"}}",
+        "{{\"up\":{},\"session\":\"{:08x}\",\"paths\":{},\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"six_flows\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"hops\":{},\"err\":\"{}\"}}",
         S_UP.load(Ordering::Relaxed),
         S_SESSION.load(Ordering::Relaxed),
         paths,
@@ -163,6 +169,7 @@ pub fn stats_json() -> String {
         S_DIRECTS.load(Ordering::Relaxed),
         S_DIRECT_TX.load(Ordering::Relaxed),
         S_DIRECT_RX.load(Ordering::Relaxed),
+        hops,
         json_escape(&err)
     )
 }
@@ -779,6 +786,9 @@ fn run_tun(
             last_paths_at = StdInstant::now();
             if let Ok(mut g) = S_PATHS_JSON.lock() {
                 *g = tunnel.paths_json();
+            }
+            if let Ok(mut g) = S_HOPS_JSON.lock() {
+                *g = tunnel.hops_json();
             }
             if let Ok(mut g) = S_FLOWS_JSON.lock() {
                 *g = net.flow_json();

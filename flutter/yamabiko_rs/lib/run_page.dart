@@ -1236,7 +1236,20 @@ class _LossCard extends StatelessWidget {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final link = st != null && st.hasLink;
 
-    final lossText = link ? '${st.lossPct.toStringAsFixed(2)}%' : '--';
+    double? hopLoss;
+    if (st != null && st.hops.isNotEmpty) {
+      hopLoss = 0;
+      for (final h in st.hops) {
+        if (h.lossPct > hopLoss!) hopLoss = h.lossPct;
+      }
+    }
+    final lossText = st == null
+        ? '--'
+        : hopLoss != null
+            ? '${hopLoss.toStringAsFixed(2)}%'
+            : link
+                ? '${st.lossPct.toStringAsFixed(2)}%'
+                : '--';
     final deliveredPkts = st == null
         ? 0
         : (st.sentPkts - st.lost).clamp(0, 1 << 40);
@@ -1248,11 +1261,12 @@ class _LossCard extends StatelessWidget {
     final residual = st != null ? '${residualPct.toStringAsFixed(2)}%' : '--';
     final residualOk = st != null && residualPct <= 0.1;
 
-    final String note;
+    String note;
     if (st == null) {
       note = '未连接';
     } else {
       note = '累计 ${formatCount(st.rebuilt)}/${formatCount(deliveredPkts)}';
+      if (st.hops.isNotEmpty) note = '$note · 逐跳 ${st.hops.length}';
     }
     final score = st != null ? '${st.score} 分' : '-- 分';
     final grade = st != null ? st.grade : '-';

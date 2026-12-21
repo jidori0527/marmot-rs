@@ -1,4 +1,4 @@
-# 功能对照：trial 2.9.26 → yamabiko-rs 0.6.0
+# 功能对照：trial 2.9.26 → yamabiko-rs 0.7.0
 
 对照基准是 trial（`mobile/trial`，Flutter + Go 内核）的页面与设置项。状态：
 
@@ -81,7 +81,6 @@
 - 通道（多出口节点）、最近判定历史、实时连接列表
 - DNS 规则台、names.probe（按地址自动拉规则包）
 - 流量账本的按小时 / 按域名 / 按应用统计（按小时、按域名已做；应用排行见 0.5.0，TCP + UDP/QUIC）
-- 逐跳丢包（hops）与 delivered 包计数
 - 节点热切换的流级迁移（当前是 TUN 级快速切换）
 - 应用内更新下载/安装
 
@@ -101,7 +100,7 @@
 - **IP 归属查询**：设置 → 流量·IP 归属查询（`ip_lookup_page.dart`，v0.4.13 起 ipwho.is HTTPS，留空查当前出口）。
 - **协议级延迟探测**：`tsubasa-core/src/probe.rs::look_rtt`（Chrome QUIC-look 握手，1.8 s 超时）；JNI `nativeProbe`；代理页标题栏测速按钮并行探测全部节点，每行显示 ms / 超时。
 - **验证（MuMu，v0.2.5）**：`cargo test` 27 通过（tsubasa-core 25 + yamabiko-android 2）；规则包日志 352,694 条 / 解析 94 ms；手工规则 example.com 精确=直连时 `direct=1 sfx=0` 且 example.com 载入；`www.apple.com`（规则包 direct 后缀）载入且 direct=1；paths=4 仪表盘 4/4 活跃；域名查询 `www.apple.com → 直连（命中规则）`；流量账本今日有累计；IP 查询显示出口归属；延迟探测显示 240 ms / 465 ms。
-- **仍未做**：通道（lanes）、DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、per-hop loss / delivered、TCP/TLS 通用回退（当前为自有 relay 方案）、通道。
+- **仍未做**：通道（lanes）、DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、TCP/TLS 通用回退（当前为自有 relay 方案）。
 
 
 ## 0.2.4 新增（同步上游 300.04 / 300.05 到 Rust 重写）

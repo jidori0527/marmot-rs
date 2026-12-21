@@ -306,10 +306,35 @@ class PathStat {
   }
 }
 
+class HopStat {
+  final int hop;
+  final double rttMs;
+  final double lossPct;
+  final double btlBwMbps;
+  const HopStat({
+    required this.hop,
+    required this.rttMs,
+    required this.lossPct,
+    required this.btlBwMbps,
+  });
+
+  static HopStat? tryDecode(dynamic raw) {
+    if (raw is! Map) return null;
+    final j = Map<String, dynamic>.from(raw);
+    return HopStat(
+      hop: (j['hop'] as num?)?.toInt() ?? 0,
+      rttMs: (j['rtt_ms'] as num?)?.toDouble() ?? 0,
+      lossPct: (j['loss_pct'] as num?)?.toDouble() ?? 0,
+      btlBwMbps: (j['btlbw_mbps'] as num?)?.toDouble() ?? 0,
+    );
+  }
+}
+
 class RustStats {
   final bool up;
   final String session;
   final List<PathStat> paths;
+  final List<HopStat> hops;
   final int tunIn;
   final int tunOut;
   final int v6;
@@ -346,6 +371,7 @@ class RustStats {
     required this.up,
     required this.session,
     required this.paths,
+    required this.hops,
     required this.tunIn,
     required this.tunOut,
     required this.v6,
@@ -390,6 +416,10 @@ class RustStats {
         paths: [
           for (final p in (m['paths'] is List ? m['paths'] as List : const []))
             if (PathStat.tryDecode(p) case final PathStat st) st,
+        ],
+        hops: [
+          for (final h in (m['hops'] is List ? m['hops'] as List : const []))
+            if (HopStat.tryDecode(h) case final HopStat hs) hs,
         ],
         tunIn: n('tun_in'),
         tunOut: n('tun_out'),
