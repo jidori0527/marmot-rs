@@ -8,8 +8,8 @@
 //! Data           (both): sid[4] | counter[8] | GCM(frame)          (overhead 28)
 //! ```
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
+use ring::aead::{Aad, LessSafeKey, Nonce as RingNonce, UnboundKey, AES_256_GCM};
+use std::sync::Arc;
 use hkdf::Hkdf;
 use rand::rngs::OsRng;
 use rand::{Rng, RngCore};
@@ -112,18 +112,40 @@ pub(crate) fn handshake_key(psk: &[u8; PSK_SIZE], bind: &[u8]) -> [u8; PSK_SIZE]
     expand(psk, &info)
 }
 
-pub(crate) fn gcm(key: &[u8; PSK_SIZE]) -> Aes256Gcm {
-    Aes256Gcm::new_from_slice(key).expect("aes-256-gcm key")
+/// AES-256-GCM via ring: on ARM64 this uses AES instructions and PMULL
+/// GHASH (unlike the software ghash behind aes-gcm), and runtime-detects
+/// the CPU features. ring's AES-GCM is wire-identical.
+#[derive(Clone)]
+pub struct AeadKey(Arc<LessSafeKey>);
+
+pub(crate) fn gcm(key: &[u8; PSK_SIZE]) -> AeadKey {
+    let uk = UnboundKey::new(&AES_256_GCM, key).expect("aes-256-gcm key");
+    AeadKey(Arc::new(LessSafeKey::new(uk)))
 }
 
-pub(crate) fn seal_gcm(c: &Aes256Gcm, nonce: &[u8; NONCE_SIZE], pt: &[u8], aad: &[u8]) -> Vec<u8> {
-    c.encrypt(Nonce::from_slice(nonce), Payload { msg: pt, aad })
-        .expect("aes-gcm seal")
+pub(crate) fn seal_gcm(c: &AeadKey, nonce: &[u8; NONCE_SIZE], pt: &[u8], aad: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(pt.len() + TAG_SIZE);
+    out.extend_from_slice(pt);
+    c.0.seal_in_place_append_tag(
+        RingNonce::assume_unique_for_key(*nonce),
+        Aad::from(aad),
+        &mut out,
+    )
+    .expect("aes-gcm seal");
+    out
 }
 
-pub(crate) fn open_gcm(c: &Aes256Gcm, nonce: &[u8; NONCE_SIZE], ct: &[u8], aad: &[u8]) -> Result<Vec<u8>, Error> {
-    c.decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad })
-        .map_err(|_| Error::Auth)
+pub(crate) fn open_gcm(c: &AeadKey, nonce: &[u8; NONCE_SIZE], ct: &[u8], aad: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut buf = ct.to_vec();
+    let pt = c
+        .0
+        .open_in_place(
+            RingNonce::assume_unique_for_key(*nonce),
+            Aad::from(aad),
+            &mut buf,
+        )
+        .map_err(|_| Error::Auth)?;
+    Ok(pt.to_vec())
 }
 
 pub(crate) fn nonce_for(ctr: u64) -> [u8; NONCE_SIZE] {
@@ -301,8 +323,8 @@ impl ReplayWindow {
 /// A pair of AEADs for one direction each (`send` outbound, `recv` inbound).
 #[derive(Clone)]
 pub struct Keys {
-    pub send: Aes256Gcm,
-    pub recv: Aes256Gcm,
+    pub send: AeadKey,
+    pub recv: AeadKey,
 }
 
 /// An established, keyed channel.
