@@ -1,7 +1,7 @@
 name: yamabiko_rs
 description: "Yamabiko's Rust core on a phone: the VPN client UI."
 publish_to: 'none'
-version: 0.9.0+44
+version: 0.10.0+45
 
 environment:
   sdk: ^3.14.3
