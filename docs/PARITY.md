@@ -1,4 +1,4 @@
-# 功能对照：trial 2.9.26 → yamabiko-rs 0.4.14
+# 功能对照：trial 2.9.26 → yamabiko-rs 0.4.15
 
 对照基准是 trial（`mobile/trial`，Flutter + Go 内核）的页面与设置项。状态：
 
@@ -42,7 +42,7 @@
 
 | 功能 | 状态 | 备注 |
 |---|---|---|
-| 规则模式 / 全局模式出站 | ⚠️ | v0.2.4 起规则模式 = 家乡国家（`route.domestic`，默认 cn）登记网段直连：`countries.rs`（上游 300.04 的登记表：239 国 / 180,509 条网段，二分查找）+ `direct.rs` 本机直拨 `TcpStream`，`netstack` 按流选流/直拨；全局模式 = 全部走隧道。IPv6 只分 拦截 / 经隧道（`route.ipv6`）。切换自动重连。显式域名/网段规则按后缀/精确/关键词/CIDR 在规则与全局模式都优先判定（v0.2.5）；v0.4.12 分流页有诊断用 DoH 解析（A/AAAA），完整 DNS desk / names.probe 未做 |
+| 规则模式 / 全局模式出站 | ⚠️ | v0.2.4 起规则模式 = 家乡国家（`route.domestic`，默认 cn）登记网段直连：`countries.rs`（上游 300.04 的登记表：239 国 / 180,509 条网段，二分查找）+ `direct.rs` 本机直拨 `TcpStream`，`netstack` 按流选流/直拨；全局模式 = 全部走隧道。IPv6 只分 拦截 / 经隧道（`route.ipv6`）。切换自动重连。显式域名/网段规则按后缀/精确/关键词/CIDR 在规则与全局模式都优先判定（v0.2.5）；v0.4.15 分流页有诊断用 DoH 解析（A/AAAA，NextDNS 优先），完整 DNS desk / names.probe 未做 |
 | 域名规则（后缀/精确/关键词 → 直连/隧道/拦截） | ✅ | v0.2.5：规则卡可增删改（`NameRule`，保存 JSON）；核心 `rules::RuleSet` 以 HashMap 精确/后缀 + 关键词 + IPv4 CIDR 匹配；首包嗅探 TLS SNI / HTTP Host / DNS-over-TCP（无名字 600 ms 超时或非名字端口直接按地址判定），规则优先于家乡国家网段，命中 → 直连/流层/`sock.abort()` 拦截；改动已连接时自动重连 |
 | 通道路由（通道→节点）、新建/删除通道 | ❌ | |
 | 规则包（10 个列表）与更新、国内网段 | ✅ | v0.2.5：分流页「规则包」手动更新从 `dl.1122275.xyz/rules/manifest.json` 拉 10 份 YAML 列表（gFW/greatfire/proxy/direct/apple/icloud/private/reject/tld-not-cn/google 等，约 357,745 条），解析为精确/后缀规则写到 app `files/rules_pack.txt`，通过 `@path` 由 JNI 读取（不占 MethodChannel），实测 352,694 条去重后解析 94 ms；国家登记表内置不变。按地址自动拉取未做 |
@@ -121,7 +121,7 @@
   - IPv6 拦截：切回后 `tun addr: 10.9.2.2`，`v6_skipped` 增长、`v6_flows=0`，`ipv6.google.com` → `ERR_NAME_NOT_RESOLVED`
   - 静态：`cargo test -p tsubasa-core` 22 通过（含 v6 SYN/SYN-ACK、无 v6 地址拒绝、countries 3 个）；`cargo test -p yamabiko-android` 2 通过（tun addr 拆分、domestic 校验）
   - 节点：CLI 经 15300 / 15303 / 15555 / 15999 均 `HTTP/1.1 200 OK`（端口范围 + nft 跳跃）
-- 仍未做：域名规则 desk（DNS/SNI 嗅探）、DoH 解析、探测（names.probe）、按地址拉取的规则包与 IP-CIDR 路由、多路径核心、-client-to-client 等
+- 仍未做：域名规则 desk（DNS/SNI 嗅探）、探测（names.probe）、按地址拉取的规则包与 IP-CIDR 路由、多路径核心、-client-to-client 等（v0.4.13 起分流页有 NextDNS DoH A/AAAA 诊断）
 
 ## 0.2.3 新增
 

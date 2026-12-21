@@ -476,7 +476,7 @@ class _SplitPageState extends State<SplitPage> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '规则判定 + DoH 解析 A / AAAA（DNSPod DoH 优先，阿里 DoH 回退）',
+                        '规则判定 + DoH 解析 A / AAAA（NextDNS 优先，Cloudflare / Google 回退）',
                         style: TextStyle(
                           fontSize: 11,
                           height: 1.45,
