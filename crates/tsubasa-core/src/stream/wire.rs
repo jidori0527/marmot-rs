@@ -231,7 +231,7 @@ pub fn is_report(typ: u8) -> bool {
 /// Parse one packet: (pn, below, frames). pn == 0 means reports alone.
 pub fn parse_packet(p: &[u8]) -> Result<(u64, u64, Vec<Frame>), &'static str> {
     let mut r = Reader::new(p);
-    let mut out: Vec<Frame> = Vec::new();
+    let mut out: Vec<Frame> = Vec::with_capacity(4);
     if !p.is_empty() && p[0] == 0 {
         r.byte();
         let n = r.uv() as usize;

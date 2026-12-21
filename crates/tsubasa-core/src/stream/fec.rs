@@ -92,6 +92,21 @@ unsafe fn add_mul_neon(dst: *mut u8, src: *const u8, n: usize, c: u8) {
     let hi_t = vld1q_u8(tp.add(16));
     let mask = vdupq_n_u8(0x0f);
     let mut i = 0usize;
+    // Upstream 301.01: two independent 16-byte runs per turn, so the
+    // processor can overlap the table lookups and XORs.
+    while i + 32 <= n {
+        let d0 = vld1q_u8(dst.add(i));
+        let s0 = vld1q_u8(src.add(i));
+        let d1 = vld1q_u8(dst.add(i + 16));
+        let s1 = vld1q_u8(src.add(i + 16));
+        let lo0 = vqtbl1q_u8(lo_t, vandq_u8(s0, mask));
+        let hi0 = vqtbl1q_u8(hi_t, vshrq_n_u8::<4>(s0));
+        let lo1 = vqtbl1q_u8(lo_t, vandq_u8(s1, mask));
+        let hi1 = vqtbl1q_u8(hi_t, vshrq_n_u8::<4>(s1));
+        vst1q_u8(dst.add(i), veorq_u8(d0, veorq_u8(lo0, hi0)));
+        vst1q_u8(dst.add(i + 16), veorq_u8(d1, veorq_u8(lo1, hi1)));
+        i += 32;
+    }
     while i + 16 <= n {
         let d = vld1q_u8(dst.add(i));
         let s = vld1q_u8(src.add(i));
@@ -116,6 +131,17 @@ unsafe fn scale_neon(v: *mut u8, n: usize, c: u8) {
     let hi_t = vld1q_u8(tp.add(16));
     let mask = vdupq_n_u8(0x0f);
     let mut i = 0usize;
+    while i + 32 <= n {
+        let s0 = vld1q_u8(v.add(i));
+        let s1 = vld1q_u8(v.add(i + 16));
+        let lo0 = vqtbl1q_u8(lo_t, vandq_u8(s0, mask));
+        let hi0 = vqtbl1q_u8(hi_t, vshrq_n_u8::<4>(s0));
+        let lo1 = vqtbl1q_u8(lo_t, vandq_u8(s1, mask));
+        let hi1 = vqtbl1q_u8(hi_t, vshrq_n_u8::<4>(s1));
+        vst1q_u8(v.add(i), veorq_u8(lo0, hi0));
+        vst1q_u8(v.add(i + 16), veorq_u8(lo1, hi1));
+        i += 32;
+    }
     while i + 16 <= n {
         let s = vld1q_u8(v.add(i));
         let lo = vqtbl1q_u8(lo_t, vandq_u8(s, mask));

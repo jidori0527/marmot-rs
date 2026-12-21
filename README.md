@@ -46,6 +46,7 @@
   - [x] v0.4.0：仪表盘启动静默检查 GitHub Release，落后时显示「发现新版本」卡；通知/会话名统一为 Marmot Rust
   - [x] v0.4.1：流量页重做（今日直连/隧道环、近 7 天柱状账本、24 小时分布、速度渐变）；流量账本增加按小时持久化；多路径轨道显示每路 ↓/↑ 字节（核心 paths JSON 增 tx_bytes/rx_bytes）
   - [x] v0.4.2：流量页空数据环修正（隧道占比文案与空环）；核心 flow JSON 增 `local`/`remote` 端点，为应用归属铺垫；Android 侧保留 appTraffic 归属通道（UI 暂未放出）
+  - [x] v0.4.3：同步上游 tsubasa 301.01 的 arm64 NEON 双路 16 字节 FEC 累加（wire 不变；Go 的 AMX 仅 Apple，Android 不走）；parse_packet 初始容量 4，减少短帧分配
   - [x] v0.3.9：合并 PR #1/#2：自定义规则集 URL 导入（YAML / Clash 文本 / dnsmasq / 纯域名与 IPv4 CIDR），持久化、24h 刷新、逐条开关；合并 PR #3：Android 快捷设置磁贴开关 VPN
   - [x] v0.3.8：UDP 隧道 socket 申请 4 MB 收发缓冲（1G 链路突发不再卡在 208 KB 内核队列）；`poll_mixed` 的 pollfd 改栈上数组，热路径不再每轮 malloc；Go 版 TUN 读批 64→128；本机 4 路径 QUIC look 实测 50 MB / 438–500 ms（约 0.85–0.91 Gbps，服务器 cap 1 Gbps）
   - [x] v0.3.7：今日按域名持久排行（`host_ledger`，重启/跨小时保留当天；流量页新增卡片）；README 图标；仓库更名 Marmot；`flutter analyze` 无 error
