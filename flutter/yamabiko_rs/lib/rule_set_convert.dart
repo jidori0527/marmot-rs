@@ -30,6 +30,7 @@ List<String> convertRuleSet(
   required String behavior,
   required String verdict,
   required RuleFormat format,
+  Set<String> disabled = const {},
 }) {
   final out = <String>[];
   final seen = <String>{};
@@ -98,6 +99,7 @@ List<String> convertRuleSet(
           }
         : '$kind|$value|$verdict';
     if (wire.isEmpty || !seen.add(wire)) continue;
+    if (disabled.contains('$kind|$value')) continue;
     out.add(wire);
     if (out.length >= 200000) break;
   }

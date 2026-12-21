@@ -66,13 +66,16 @@ server=/local.test/114.114.114.114
       verdict: 'proxy',
       format: RuleFormat.wire,
     );
-    expect(out, containsAll([
-      'suffix|google.com|proxy',
-      'exact|exact.example|proxy',
-      'keyword|tracker|proxy',
-      'suffix|local.test|proxy',
-      'suffix|another.test|proxy',
-    ]));
+    expect(
+      out,
+      containsAll([
+        'suffix|google.com|proxy',
+        'exact|exact.example|proxy',
+        'keyword|tracker|proxy',
+        'suffix|local.test|proxy',
+        'suffix|another.test|proxy',
+      ]),
+    );
     expect(out.length, 5);
   });
 
@@ -92,5 +95,20 @@ server=/local.test/114.114.114.114
       format: RuleFormat.clash,
     );
     expect(bad, ['IP-CIDR,10.0.0.0/8']);
+  });
+
+  test('disabled entries are dropped', () {
+    final out = convertRuleSet(
+      yaml,
+      behavior: 'domain',
+      verdict: 'direct',
+      format: RuleFormat.wire,
+      disabled: const {'suffix|example.com'},
+    );
+    expect(
+      out,
+      containsAll(['exact|www.example.org|direct', 'exact|ads.tracker|direct']),
+    );
+    expect(out.any((l) => l.contains('example.com')), isFalse);
   });
 }
