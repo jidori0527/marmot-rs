@@ -12,7 +12,7 @@
 |---|---|---|
 | 状态卡片：状态 pill / 旗帜+主机 / 质量 chip / 圆形开关 / 运行时长 / 节点 | ✅ | 质量来自流层 RTT（≤80 优秀 / ≤150 良好 / ≤250 普通 / 更差） |
 | 切换节点时的「正在切换到…」banner | ❌ | 核心不支持热切换；改节点后需断开重连 |
-| 发现新版本 banner（点击更新） | ❌ | 检查更新在设置页；没有应用内下载/安装 |
+| 发现新版本 banner（点击更新） | ❌ | 检查更新/下载在设置页，仪表盘未放 banner |
 | 无节点卡片 | ✅ | 点卡片跳到代理 tab |
 | 错误卡片 + 查看核心日志 | ✅ | |
 | 网络速度卡片（↑/↓ 速率、累计、60 s 折线） | ✅ | 来自 TUN 字节计数，0.5 s 采样 |
@@ -67,7 +67,7 @@
 | 流量 · IP 归属查询（ip-api.com） | ✅ | v0.2.5：`ip_lookup_page.dart`，输入 IP 或留空查当前出口，经 ip-api.com 返回国家/省市/ISP/组织/AS |
 | 运行诊断 · 诊断日志（核心环形日志、刷新、等宽可选文本） | ✅ | Rust 侧 400 行环形缓冲，JNI `nativeLogs` |
 | 设计 · 设计参数（圆角/间距/字号/玻璃/模糊/阴影/恢复默认） | ✅ | 沿用 trial 设计页 |
-| 版本与更新 · 检查更新（GitHub Releases） | ⚠️ | 只检查 + 打开发布页；没有应用内下载/安装 |
+| 版本与更新 · 检查更新（GitHub Releases） | ✅ | 发现新版本对话框有「下载更新」（DownloadManager 下载 APK，通知安装）和「打开下载页」 |
 | 页脚版本 | ✅ | 跟随 `theme.dart` 的 `kAppVersion`（当前 0.2.6） |
 
 ## 核心缺项（挡住上面 ❌ 的能力）
@@ -95,7 +95,7 @@
 - **IP 归属查询**：设置 → 流量·IP 归属查询（`ip_lookup_page.dart`，ip-api.com，留空查当前出口）。
 - **协议级延迟探测**：`tsubasa-core/src/probe.rs::look_rtt`（Chrome QUIC-look 握手，1.8 s 超时）；JNI `nativeProbe`；代理页标题栏测速按钮并行探测全部节点，每行显示 ms / 超时。
 - **验证（MuMu，v0.2.5）**：`cargo test` 27 通过（tsubasa-core 25 + yamabiko-android 2）；规则包日志 352,694 条 / 解析 94 ms；手工规则 example.com 精确=直连时 `direct=1 sfx=0` 且 example.com 载入；`www.apple.com`（规则包 direct 后缀）载入且 direct=1；paths=4 仪表盘 4/4 活跃；域名查询 `www.apple.com → 直连（命中规则）`；流量账本今日有累计；IP 查询显示出口归属；延迟探测显示 240 ms / 465 ms。
-- **仍未做**：最近判定、通道 / 实时连接列表、DoH / DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、per-hop loss / delivered、热切换、应用内更新下载安装、流量按域名/应用排行。
+- **仍未做**：通道（lanes）、DoH / DNS 规则台、names.probe、按地址自动拉规则包、`-client-to-client`、per-hop loss / delivered、热切换、流量按域名/应用持久排行。
 
 
 ## 0.2.4 新增（同步上游 300.04 / 300.05 到 Rust 重写）
