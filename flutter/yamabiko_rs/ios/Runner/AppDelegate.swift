@@ -13,8 +13,9 @@ import NetworkExtension
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    let reg = engineBridge.pluginRegistry.registrar(forPlugin: "YamabikoBridge")
-    YamabikoBridge.register(with: reg)
+    if let reg = engineBridge.pluginRegistry.registrar(forPlugin: "YamabikoBridge") {
+      YamabikoBridge.register(with: reg)
+    }
   }
 }
 
@@ -143,13 +144,17 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
       result(method == "stats" ? "{}" : (method == "logs" ? "" : (method == "appTraffic" ? "[]" : "[]")))
       return
     }
-    session.sendProviderMessage(method.data(using: .utf8)!) { data in
-      let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-      DispatchQueue.main.async {
-        if method == "stats" { result(text.isEmpty ? "{}" : text) }
-        else if method == "logs" { result(text) }
-        else { result(text.isEmpty ? "[]" : text) }
+    do {
+      try session.sendProviderMessage(method.data(using: .utf8)!) { data in
+        let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        DispatchQueue.main.async {
+          if method == "stats" { result(text.isEmpty ? "{}" : text) }
+          else if method == "logs" { result(text) }
+          else { result(text.isEmpty ? "[]" : text) }
+        }
       }
+    } catch {
+      result(method == "stats" ? "{}" : (method == "logs" ? "" : "[]"))
     }
   }
 
