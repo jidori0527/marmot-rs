@@ -289,7 +289,7 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     do {
       try session.sendProviderMessage(method.data(using: .utf8)!) { data in
         var text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        if text.isEmpty { text = fallbackText(method) }
+        if text.isEmpty { text = self.fallbackText(method) }
         DispatchQueue.main.async {
           if method == "stats" {
             result(text.isEmpty ? "{\"up\":false,\"err\":\"扩展返回空 stats（\(self.statusText)）\"}" : text)
