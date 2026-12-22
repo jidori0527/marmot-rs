@@ -37,63 +37,82 @@ class LocalTlsRelay(private val host: String, private val port: Int) {
     }
 
     private fun run() {
-        try {
+        while (!closed) {
             val ctx = SSLContext.getInstance("TLS")
             ctx.init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
             val s = ctx.socketFactory.createSocket(host, port) as SSLSocket
-            s.soTimeout = 0
-            s.startHandshake()
-            tls = s
-            val input = DataInputStream(s.inputStream)
-            val output = DataOutputStream(s.outputStream)
+            try {
+                s.soTimeout = 8000
+                s.startHandshake()
+                s.soTimeout = 0
+                tls = s
+                val input = DataInputStream(s.inputStream)
+                val output = DataOutputStream(s.outputStream)
 
-            Thread({
-                try {
-                    while (!closed) {
-                        val len = input.readUnsignedShort()
-                        val data = ByteArray(len)
-                        input.readFully(data)
-                        val addr = client ?: continue
-                        udp.send(DatagramPacket(data, data.size, addr))
+                Thread({
+                    try {
+                        while (!closed) {
+                            val len = input.readUnsignedShort()
+                            val data = ByteArray(len)
+                            input.readFully(data)
+                            val addr = client ?: continue
+                            udp.send(DatagramPacket(data, data.size, addr))
+                        }
+                    } catch (_: Throwable) {
+                    } finally {
+                        try {
+                            s.close()
+                        } catch (_: Throwable) {
+                        }
                     }
-                } catch (_: Throwable) {
-                } finally {
-                    close()
+                }, "yamabiko-tls-down").apply {
+                    isDaemon = true
+                    start()
                 }
-            }, "yamabiko-tls-down").apply {
-                isDaemon = true
-                start()
-            }
 
-            val buf = ByteArray(65535)
-            while (!closed) {
-                val pkt = DatagramPacket(buf, buf.size)
-                udp.receive(pkt)
-                client = pkt.socketAddress
-                synchronized(output) {
-                    output.writeShort(pkt.length)
-                    output.write(pkt.data, 0, pkt.length)
-                    output.flush()
+                val buf = ByteArray(65535)
+                while (!closed) {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    udp.receive(pkt)
+                    client = pkt.socketAddress
+                    synchronized(output) {
+                        output.writeShort(pkt.length)
+                        output.write(pkt.data, 0, pkt.length)
+                        output.flush()
+                    }
+                }
+            } catch (e: Throwable) {
+                Log.i(TAG, "tls relay unavailable: ${e.message}")
+                closeTls()
+            }
+            if (!closed) {
+                try {
+                    Thread.sleep(300)
+                } catch (_: InterruptedException) {
                 }
             }
-        } catch (e: Throwable) {
-            Log.i(TAG, "tls relay unavailable: ${e.message}")
-            close()
         }
+        // UDP socket stays open while the TLS leg is retried: closing it made
+        // the core's fallback see ECONNREFUSED instead of a temporary drop.
+        close()
+    }
+
+    private fun closeTls() {
+        try {
+            tls?.close()
+        } catch (_: Throwable) {
+        }
+        tls = null
     }
 
     fun close() {
         if (closed) return
         closed = true
-        try {
-            tls?.close()
-        } catch (_: Throwable) {
-        }
+        closeTls()
         try {
             udp.close()
         } catch (_: Throwable) {
         }
-        tls = null
     }
 
     companion object {

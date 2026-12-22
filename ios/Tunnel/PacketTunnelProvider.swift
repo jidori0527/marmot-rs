@@ -203,7 +203,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       "kind": "ios-tunnel",
       "message": message,
       "logs": String(body.suffix(6000)),
-      "meta": "Marmot Rust 0.18.0 · \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")",
+      "meta": "Marmot Rust 0.19.0 · \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")",
     ]
     guard let url = URL(string: "https://feedback.1122275.xyz/feedback"),
           let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
