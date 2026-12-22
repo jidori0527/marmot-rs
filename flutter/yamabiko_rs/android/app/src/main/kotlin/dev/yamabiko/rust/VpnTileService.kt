@@ -2,6 +2,7 @@ package dev.yamabiko.rust
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
@@ -21,7 +22,12 @@ class VpnTileService : TileService() {
 
     private fun render() {
         val tile = qsTile ?: return
-        tile.state = if (YamabikoRustVpnService.isUp) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        val up = YamabikoRustVpnService.isUp
+        tile.state = if (up) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.icon = Icon.createWithResource(
+            this,
+            if (up) R.drawable.ic_vpn_tile_on else R.drawable.ic_vpn_tile
+        )
         tile.updateTile()
     }
 
