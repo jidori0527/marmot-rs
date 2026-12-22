@@ -3,6 +3,8 @@
 // The iOS client (Yamabiko v2.0.0) ships six accent palettes named after the
 // Shinkansen services; the first is the green the app ships with.
 
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 
 class YamabikoPalette {
@@ -111,4 +113,8 @@ class YamabikoColors {
 }
 
 /// The app's own release, shown at the foot of the settings page.
-const String kAppVersion = "0.20.0";
+/// iOS and Android are released independently; an iOS-only release must not
+/// make the Android app think there is an update.
+const String kAppVersionIOS = "0.20.0";
+const String kAppVersionAndroid = "0.19.1";
+String get kAppVersion => Platform.isIOS ? kAppVersionIOS : kAppVersionAndroid;

@@ -11,7 +11,7 @@ import 'package:flutter/services.dart';
 import 'theme.dart';
 
 const kUpdateReleaseUrl =
-    'https://api.github.com/repos/jidori0527/marmot-rs/releases/latest';
+    'https://api.github.com/repos/jidori0527/marmot-rs/releases?per_page=30';
 
 const MethodChannel _ch = MethodChannel('yamabiko_rs');
 
@@ -56,25 +56,35 @@ Future<ReleaseInfo?> fetchLatestRelease() async {
         .join()
         .timeout(const Duration(seconds: 20));
     final m = jsonDecode(text);
-    if (m is! Map) return null;
-    final tag = (m['tag_name'] as String?) ?? '';
-    if (tag.isEmpty) return null;
+    final list = m is List ? m : [if (m is Map) m];
+    final wantSuffix = Platform.isAndroid ? '.apk' : '.ipa';
+    Map? chosen;
     var apkUrl = '';
-    final assets = m['assets'];
-    if (assets is List) {
+    for (final r in list) {
+      if (r is! Map || r['draft'] == true || r['prerelease'] == true) continue;
+      final assets = r['assets'];
+      if (assets is! List) continue;
+      String hit = '';
       for (final a in assets) {
         if (a is Map &&
             a['name'] is String &&
-            (a['name'] as String).endsWith('.apk')) {
-          apkUrl = (a['browser_download_url'] as String?) ?? '';
-          if (apkUrl.isNotEmpty) break;
+            (a['name'] as String).endsWith(wantSuffix)) {
+          hit = (a['browser_download_url'] as String?) ?? '';
+          if (hit.isNotEmpty) break;
         }
       }
+      if (hit.isEmpty) continue;
+      chosen = r;
+      apkUrl = hit;
+      break;
     }
+    if (chosen == null) return null;
+    final tag = ((chosen['tag_name'] as String?) ?? '').trim();
+    if (tag.isEmpty) return null;
     return ReleaseInfo(
       version: tag.startsWith('v') ? tag.substring(1) : tag,
-      notes: (m['body'] as String?) ?? '',
-      url: (m['html_url'] as String?) ?? '',
+      notes: (chosen['body'] as String?) ?? '',
+      url: (chosen['html_url'] as String?) ?? '',
       apkUrl: apkUrl,
     );
   } catch (_) {

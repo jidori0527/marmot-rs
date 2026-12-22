@@ -743,7 +743,8 @@ class AppState extends ChangeNotifier {
   }
 
   String get reportMeta =>
-      'Marmot Rust $kAppVersion · ${deviceProfile.label} · ${Platform.operatingSystemVersion}';
+      'Marmot Rust $kAppVersion · ${Platform.isIOS ? "iOS" : "Android"} · '
+      '${deviceProfile.label} · ${Platform.operatingSystemVersion}';
 
   Future<void> setAutoReport(bool v) async {
     if (autoReport == v) return;
@@ -1406,6 +1407,8 @@ class AppState extends ChangeNotifier {
               lastDiagStatus = vs;
               _diag('vpnStatus=$vs');
             }
+          } catch (_) {}
+          try {
             final raw = await _ch.invokeMethod<String>('stats') ?? '';
             if (raw != lastDiagRaw) {
               lastDiagRaw = raw;
@@ -1919,6 +1922,8 @@ class AppState extends ChangeNotifier {
               lastDiagStatus = vs;
               _diag('vpnStatus=$vs');
             }
+          } catch (_) {}
+          try {
             final raw = await _ch.invokeMethod<String>('stats') ?? '';
             if (raw != lastDiagRaw) {
               lastDiagRaw = raw;

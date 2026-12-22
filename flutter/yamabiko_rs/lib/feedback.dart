@@ -13,6 +13,7 @@ Future<bool> sendFeedback({
   String logs = '',
   String meta = '',
 }) async {
+  final platformKind = '$kind-${Platform.isIOS ? 'ios' : 'android'}';
   final client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 8)
     ..idleTimeout = const Duration(seconds: 2);
@@ -23,7 +24,7 @@ Future<bool> sendFeedback({
     req.headers.contentType = ContentType.json;
     req.write(
       jsonEncode({
-        'kind': kind,
+        'kind': platformKind,
         'message': message,
         'logs': logs,
         'meta': meta,
