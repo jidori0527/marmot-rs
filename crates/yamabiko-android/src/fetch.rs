@@ -272,9 +272,28 @@ impl FetchDrive {
                         break;
                     }
                 }
+                // Drain each record before feeding another; otherwise
+                // rustls's deframer buffer fills up under a fast download.
+                if let Err(e) = tls.process_new_packets() {
+                    self.err = format!("tls: {e}");
+                    break;
+                }
+                // Drain decrypted bytes before the next record; rustls's
+                // plaintext buffer is small and fills under a fast download.
+                let mut plain = [0u8; 16 * 1024];
+                loop {
+                    match tls.reader().read(&mut plain) {
+                        Ok(0) => break,
+                        Ok(n) => self.feed(&plain[..n], now),
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(e) => {
+                            self.err = format!("tls read: {e}");
+                            break;
+                        }
+                    }
+                }
             }
-            if let Err(e) = tls.process_new_packets() {
-                self.err = format!("tls: {e}");
+            if !self.err.is_empty() {
                 break;
             }
         }

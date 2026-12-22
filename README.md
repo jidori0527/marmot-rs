@@ -33,6 +33,7 @@
   - [x] 0.20.13 / Android 0.19.9：切节点握手失败自动回退上一节点并重连（反馈里的死节点不再把 VPN 留在断开状态）
   - [x] 0.20.14 (iOS)：扩展每秒把 stats/core 日志写入 App Group，应用在 provider message 为空时读文件；iOS 状态 connected 时不再因 stats 超时停掉已建立的隧道；服务器排除路由 + IPv6 默认路由进入 adapter
   - [x] 0.19.10 / Android：端口跳跃 hop 每次连接从区间随机取端口；测速链接可在 设置→性能 自定义（HTTP/HTTPS，经隧道下载）；握手版本不匹配明确报 wire protocol 版本（节点 1-1 / 客户端 2-2 不再伪装成 bad parameters）；Direct 直连流全局 32 条上限；QUIC 握手默认开启
+  - [x] 0.19.12 / Android：修复 HTTPS 测速的 rustls 记录/明文缓冲（MuMu 实测 2 MB 自定义 HTTPS 链接 status 200）
 - **M1 协议核心**（进行中）
   - [x] 会话层：Argon2id PSK、X25519 握手（initiator + responder）、HKDF 密钥派生、AES-256-GCM 数据包、RFC 6479 重放窗口（8128）
     —— `crates/tsubasa-core/src/crypto.rs`，5 个单测
