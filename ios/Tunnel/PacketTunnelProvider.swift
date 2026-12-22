@@ -18,6 +18,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     trace.append("tunnel: \(s)")
     if trace.count > 80 { trace.removeFirst(trace.count - 80) }
     traceLock.unlock()
+    SharedStore.appendLog("tunnel: \(s)")
   }
 
   override init() {
@@ -38,10 +39,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     let lanes = (conf[Shared.lanesKey] as? String) ?? ""
     let paths = (conf["paths"] as? Int) ?? 1
     self.note("cfg psk=\(password.hasPrefix("psk:")) server=\(server) paths=\(paths) lanes=\(lanes.isEmpty ? 0 : lanes.components(separatedBy: "\n").filter { !$0.isEmpty }.count) rules=\(rules.count)")
-    // Reversed from the working Yamabiko Tunnel 2.0.0 (build 30) extension:
-    // it calls setTunnelNetworkSettings() directly in startTunnel and starts
-    // its engine from the completion handler. Do the same here — settings
-    // first, then the blocking core start on a background queue.
+    // Install the tunnel settings first, then start the blocking core on a
+    // background queue. This matches the working Packet Tunnel lifecycle:
+    // setTunnelNetworkSettings() is called directly in startTunnel and the
+    // engine is started from its completion handler.
     self.applySettings { [weak self] error in
       guard let self else { return }
       if let error {
@@ -175,13 +176,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     switch text {
     case "stats":
       let s = String(cString: ym_stats())
-      completionHandler?(Data((s.isEmpty ? "{\"up\":false,\"err\":\"核心尚未启动（\(traceSummary())）\"}" : s).utf8))
+      let out = s.isEmpty ? "{\"up\":false,\"err\":\"核心尚未启动（\(traceSummary())）\"}" : s
+      SharedStore.write("stats.json", out)
+      completionHandler?(Data(out.utf8))
     case "logs":
       traceLock.lock()
       let t = trace.joined(separator: "\n")
       traceLock.unlock()
       let core = String(cString: ym_logs())
       let all = [t, core].filter { !$0.isEmpty }.joined(separator: "\n")
+      SharedStore.write("tunnel.log", all)
       completionHandler?(Data(all.utf8))
     case "flows", "decisions", "hosts", "appTraffic": completionHandler?(Data("[]".utf8))
     default: completionHandler?(nil)
@@ -199,11 +203,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   /// extension is alive; this catches failures and system-initiated stops.
   private func upload(_ message: String, extra: String = "") {
     let body = traceText() + (extra.isEmpty ? "" : "\n-- core --\n" + extra)
+    let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     let payload: [String: Any] = [
       "kind": "ios-tunnel",
       "message": message,
       "logs": String(body.suffix(6000)),
-      "meta": "Marmot Rust 0.20.3 · \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")",
+      "meta": "Marmot Rust \(ver) · iOS · tunnel",
     ]
     guard let url = URL(string: "https://feedback.1122275.xyz/feedback"),
           let data = try? JSONSerialization.data(withJSONObject: payload) else { return }

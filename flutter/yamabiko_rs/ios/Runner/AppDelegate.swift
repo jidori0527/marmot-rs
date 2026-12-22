@@ -1,6 +1,7 @@
 import Flutter
 import UIKit
 import NetworkExtension
+import Security
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -66,6 +67,7 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
       result(NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? "")
     case "stats": send("stats", result)
     case "logs": send("logs", result)
+    case "lastError": lastDisconnectError(result)
     case "flows": send("flows", result)
     case "decisions": send("decisions", result)
     case "hosts": send("hosts", result)
@@ -140,7 +142,10 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     }
     return ["app": Bundle.main.bundleIdentifier ?? "",
             "appex": appexID,
-            "appexExists": info.map { FileManager.default.fileExists(atPath: $0.path) } ?? false]
+            "appexExists": info.map { FileManager.default.fileExists(atPath: $0.path) } ?? false,
+            "group": SharedStore.groupID ?? "",
+            "groups": SharedStore.candidates(),
+            "ent": entitlementSummary()]
   }
 
   private func startVpn(_ args: [String: Any], _ result: @escaping FlutterResult) {
@@ -207,10 +212,11 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
 
   private func send(_ method: String, _ result: @escaping FlutterResult) {
     guard let session = manager?.connection as? NETunnelProviderSession else {
+      let fallback = method == "stats" ? SharedStore.read("stats.json") : (method == "logs" ? SharedStore.read("tunnel.log") : "")
       if method == "stats" {
-        result("{\"up\":false,\"err\":\"扩展未连接（\(statusText)）\"}")
+        result(fallback.isEmpty ? "{\"up\":false,\"err\":\"扩展未连接（\(statusText)）\"}" : fallback)
       } else if method == "logs" {
-        result("扩展未连接（\(statusText)）：没有收到 Tunnel 日志")
+        result(fallback.isEmpty ? "扩展未连接（\(statusText)）：没有收到 Tunnel 日志" : fallback)
       } else {
         result("[]")
       }
@@ -218,7 +224,11 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     }
     do {
       try session.sendProviderMessage(method.data(using: .utf8)!) { data in
-        let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        var text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        if text.isEmpty {
+          text = method == "stats" ? SharedStore.read("stats.json") :
+                 (method == "logs" ? SharedStore.read("tunnel.log") : "")
+        }
         DispatchQueue.main.async {
           if method == "stats" {
             result(text.isEmpty ? "{\"up\":false,\"err\":\"扩展返回空 stats（\(self.statusText)）\"}" : text)
@@ -230,14 +240,42 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
         }
       }
     } catch {
+      let fallback = method == "stats" ? SharedStore.read("stats.json") : (method == "logs" ? SharedStore.read("tunnel.log") : "")
       if method == "stats" {
-        result("{\"up\":false,\"err\":\"扩展无响应（\(statusText)）\"}")
+        result(fallback.isEmpty ? "{\"up\":false,\"err\":\"扩展无响应（\(statusText)）\"}" : fallback)
       } else if method == "logs" {
-        result("扩展无响应（\(statusText)）：没有收到 Tunnel 日志")
+        result(fallback.isEmpty ? "扩展无响应（\(statusText)）：没有收到 Tunnel 日志" : fallback)
       } else {
         result("[]")
       }
     }
+  }
+
+  /// iOS 16+: the system's own reason for the last tunnel disconnect.
+  private func lastDisconnectError(_ result: @escaping FlutterResult) {
+    guard let conn = manager?.connection else { result(""); return }
+    if #available(iOS 16.0, *) {
+      conn.fetchLastDisconnectError { error in
+        DispatchQueue.main.async { result(error?.localizedDescription ?? "") }
+      }
+    } else {
+      result("")
+    }
+  }
+
+  private func entitlementSummary() -> [String: Any] {
+    guard let task = SecTaskCreateFromSelf(nil) else { return [:] }
+    func value(_ key: String) -> Any? {
+      guard let v = SecTaskCopyValueForEntitlement(task, key as CFString, nil) else { return nil }
+      return v.takeRetainedValue()
+    }
+    return [
+      "appid": value("application-identifier") as? String ?? "",
+      "team": value("com.apple.developer.team-identifier") as? String ?? "",
+      "ne": value("com.apple.developer.networking.networkextension") as? [String] ?? [],
+      "vpn": value("com.apple.developer.networking.vpn.api") as? [String] ?? [],
+      "gettask": value("get-task-allow") as? Bool ?? false,
+    ]
   }
 
   private func probeName(_ host: String, _ result: @escaping FlutterResult) {

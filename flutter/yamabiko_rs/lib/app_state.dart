@@ -716,7 +716,11 @@ class AppState extends ChangeNotifier {
 
   Future<String> _diagnostics() async {
     await pullLogs();
-    return '$_connDiag\n-- tunnel logs --\n${logBuf.isEmpty ? '(empty)' : logBuf}';
+    var last = '';
+    try {
+      last = await _ch.invokeMethod<String>('lastError') ?? '';
+    } catch (_) {}
+    return '$_connDiag\n-- last disconnect --\n${last.isEmpty ? '(none)' : last}\n-- tunnel logs --\n${logBuf.isEmpty ? '(empty)' : logBuf}';
   }
 
   /// 启动后等待隧道建立时显示“连接中”，避免点了按钮却像没反应。
