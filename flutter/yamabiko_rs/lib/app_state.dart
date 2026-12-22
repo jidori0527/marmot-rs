@@ -1862,6 +1862,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> selectNode(String id) async {
     if (id == activeNodeId) return;
+    final previous = activeNodeId;
     activeNodeId = id;
     await _persistNodes();
     notifyListeners();
@@ -1870,6 +1871,16 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       try {
         await hotSwitch();
+        // A dead or unreachable node must not leave the VPN disconnected:
+        // fall back to the node that was working before this switch.
+        if (!running && previous.isNotEmpty && previous != id) {
+          activeNodeId = previous;
+          await _persistNodes();
+          switchingTo = activeNode?.name ?? '';
+          notifyListeners();
+          _diag('switch failed; falling back to previous node');
+          await start();
+        }
       } finally {
         switchingTo = '';
         notifyListeners();
