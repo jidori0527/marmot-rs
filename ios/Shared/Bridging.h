@@ -15,3 +15,5 @@ const char *ym_error(void);
 const char *ym_logs(void);
 const char *ym_stats(void);
 const char *ym_probe_name(const char *host);
+const char *ym_derive_psk(const char *password);
+int32_t ym_running(void);

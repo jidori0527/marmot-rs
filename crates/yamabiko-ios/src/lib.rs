@@ -29,6 +29,7 @@ static ERR_C: OnceLock<Mutex<CString>> = OnceLock::new();
 static LOGS_C: OnceLock<Mutex<CString>> = OnceLock::new();
 static STATS_C: OnceLock<Mutex<CString>> = OnceLock::new();
 static PROBE_C: OnceLock<Mutex<CString>> = OnceLock::new();
+static DERIVE_C: OnceLock<Mutex<CString>> = OnceLock::new();
 
 fn in_q() -> &'static Mutex<VecDeque<Vec<u8>>> { IN_Q.get_or_init(|| Mutex::new(VecDeque::new())) }
 fn out_q() -> &'static Mutex<VecDeque<Vec<u8>>> { OUT_Q.get_or_init(|| Mutex::new(VecDeque::new())) }
@@ -93,9 +94,33 @@ fn parse_lanes(text: &str) -> Vec<LaneCfg> {
     out
 }
 
+/// Password is normally Argon2id-derived here. NetworkExtension gives a
+/// 15 MB process, which is below Argon2's 64 MiB: the application derives the
+/// key and passes `psk:<hex>`. Derive only as a fallback for direct callers.
+fn psk_for(password: &[u8]) -> [u8; tsubasa_core::crypto::PSK_SIZE] {
+    let mut out = [0u8; tsubasa_core::crypto::PSK_SIZE];
+    if password.starts_with(b"psk:") {
+        let hex = &password[4..];
+        if hex.len() == out.len() * 2 {
+            let mut ok = true;
+            for i in 0..out.len() {
+                let h = |b: u8| -> Option<u8> {
+                    match b { b'0'..=b'9' => Some(b - b'0'), b'a'..=b'f' => Some(b - b'a' + 10), b'A'..=b'F' => Some(b - b'A' + 10), _ => None }
+                };
+                match (h(hex[i * 2]), h(hex[i * 2 + 1])) {
+                    (Some(a), Some(b)) => out[i] = (a << 4) | b,
+                    _ => { ok = false; break; }
+                }
+            }
+            if ok { return out; }
+        }
+    }
+    tsubasa_core::crypto::derive_psk(password)
+}
+
 fn run_engine(server: String, password: String, sni: String, rules_text: String,
               paths: usize, domestic: String, lanes_text: String, fallback: String) {
-    let psk = tsubasa_core::crypto::derive_psk(password.as_bytes());
+    let psk = psk_for(password.as_bytes());
     let sock = match UdpSocket::bind("0.0.0.0:0") {
         Ok(s) => s,
         Err(e) => { set_err(format!("bind: {e}")); return; }
@@ -120,7 +145,7 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
     let mut lane_tunnels: Vec<Tunnel> = Vec::new();
     let mut lane_map: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
     for cfg in parse_lanes(&lanes_text) {
-        let lpsk = tsubasa_core::crypto::derive_psk(cfg.password.as_bytes());
+        let lpsk = psk_for(cfg.password.as_bytes());
         let sock = match UdpSocket::bind("0.0.0.0:0") {
             Ok(s) => s,
             Err(e) => { log(&format!("lane {}: bind: {e}", cfg.name)); continue; }
@@ -308,10 +333,27 @@ pub extern "C" fn ym_probe_name(host: *const c_char) -> *const c_char {
 }
 
 #[no_mangle]
+pub extern "C" fn ym_derive_psk(password: *const c_char) -> *const c_char {
+    let p = cstr(password);
+    let key = tsubasa_core::crypto::derive_psk(p.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in key { hex.push_str(&format!("{:02x}", b)); }
+    let c = CString::new(hex).unwrap_or_else(|_| CString::new("").unwrap());
+    let g = DERIVE_C.get_or_init(|| Mutex::new(CString::new("").unwrap()));
+    if let Ok(mut slot) = g.lock() { *slot = c; return slot.as_ptr(); }
+    b"\0".as_ptr() as *const c_char
+}
+
+#[no_mangle]
+pub extern "C" fn ym_running() -> i32 {
+    if READY.load(Ordering::SeqCst) == 1 { 1 } else { 0 }
+}
+
+#[no_mangle]
 pub extern "C" fn ym_stop() { STOP.store(true, Ordering::SeqCst); }
 
 #[no_mangle]
-pub extern "C" fn ym_version() -> *const c_char { b"0.15.0-ios\0".as_ptr() as *const c_char }
+pub extern "C" fn ym_version() -> *const c_char { b"0.16.0-ios\0".as_ptr() as *const c_char }
 
 #[no_mangle]
 pub extern "C" fn ym_error() -> *const c_char {

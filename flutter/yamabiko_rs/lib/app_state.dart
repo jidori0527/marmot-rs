@@ -701,6 +701,23 @@ class AppState extends ChangeNotifier {
   /// 自动提交未处理错误 / 原生崩溃；可在设置里关闭。
   bool autoReport = true;
   String _lastReportedError = '';
+  String _connDiag = '';
+
+  void _diag(String line) {
+    final stamp = DateTime.now().toIso8601String().substring(11, 19);
+    _connDiag = '$_connDiag\n$stamp $line'.trim();
+    if (_connDiag.length > 12000) {
+      _connDiag = _connDiag.substring(_connDiag.length - 12000);
+    }
+  }
+
+  String _clip(String s, int max) =>
+      s.length <= max ? s : '${s.substring(0, max)}…(${s.length})';
+
+  Future<String> _diagnostics() async {
+    await pullLogs();
+    return '$_connDiag\n-- tunnel logs --\n${logBuf.isEmpty ? '(empty)' : logBuf}';
+  }
 
   /// 启动后等待隧道建立时显示“连接中”，避免点了按钮却像没反应。
   bool connecting = false;
@@ -742,14 +759,15 @@ class AppState extends ChangeNotifier {
     unawaited(_reportAutomatic('connect-error', message));
   }
 
-  Future<void> _reportAutomatic(String kind, String message) async {
+  Future<void> _reportAutomatic(String kind, String message,
+      {String? logsOverride}) async {
     if (!autoReport || message.isEmpty) return;
     try {
-      await pullLogs();
+      final logs = logsOverride ?? await _diagnostics();
       await sendFeedback(
         kind: kind,
         message: message,
-        logs: logBuf,
+        logs: logs,
         meta: reportMeta,
       );
     } catch (_) {}
@@ -1344,11 +1362,14 @@ class AppState extends ChangeNotifier {
     connecting = true;
     running = false;
     lastError = '';
+    _connDiag = '';
     stats = null;
     _lastAppBytes = {};
     appBytes = const [];
     _resetSpeed();
     notifyListeners();
+    String? pendingDiag;
+    String? pendingError;
     try {
       var server = baseServer;
       var tunAddr = node.tunAddr.trim();
@@ -1358,6 +1379,8 @@ class AppState extends ChangeNotifier {
             ? '10.9.0.2/24,fd09::2/64'
             : '$tunAddr,fd09::2/64';
       }
+      _diag('switch server=$server paths=${effectivePaths(node)} '
+          'sni=${node.sni} domestic=${domestic == 'none' ? '' : domestic}');
       final ok = await _ch.invokeMethod<bool>('switchVpn', {
         'server': server,
         'password': node.password,
@@ -1373,10 +1396,15 @@ class AppState extends ChangeNotifier {
       });
       if (ok == true) {
         var up = false;
+        var lastDiagRaw = '';
         for (var i = 0; i < 120; i++) {
           await Future.delayed(const Duration(milliseconds: 200));
           try {
             final raw = await _ch.invokeMethod<String>('stats') ?? '';
+            if (raw != lastDiagRaw) {
+              lastDiagRaw = raw;
+              _diag('stats ${_clip(raw, 500)}');
+            }
             final st = RustStats.tryDecode(raw);
             if (st != null) {
               stats = st;
@@ -1400,11 +1428,17 @@ class AppState extends ChangeNotifier {
           return;
         }
         if (lastError.isEmpty) lastError = '切换超时（24 秒），请查看诊断日志';
-        _reportErrorOnce(lastError);
+        pendingDiag = await _diagnostics();
+        pendingError = lastError;
       }
       try {
         await _ch.invokeMethod<bool>('stopVpn');
       } catch (_) {}
+      if (pendingError != null) {
+        _lastReportedError = pendingError;
+        await _reportAutomatic('connect-error', pendingError,
+            logsOverride: pendingDiag);
+      }
     } on PlatformException catch (e) {
       lastError = e.message ?? e.code;
       _reportErrorOnce(lastError);
@@ -1823,6 +1857,7 @@ class AppState extends ChangeNotifier {
     busy = true;
     connecting = true;
     lastError = '';
+    _connDiag = '';
     stats = null;
     _lastAppBytes = {};
     appBytes = const [];
@@ -1842,6 +1877,9 @@ class AppState extends ChangeNotifier {
             ? '10.9.0.2/24,fd09::2/64'
             : '$tunAddr,fd09::2/64';
       }
+      _diag('start server=$server paths=${effectivePaths(node)} '
+          'sni=${node.sni} domestic=${domestic == 'none' ? '' : domestic} '
+          'lanes=${lanesWire.isEmpty ? 0 : lanesWire.split('\n').length}');
       final ok = await _ch.invokeMethod<bool>('startVpn', {
         'server': server,
         'password': node.password,
@@ -1861,10 +1899,15 @@ class AppState extends ChangeNotifier {
         // play icon while the tunnel was still connecting (so another tap
         // was ignored). Stay in “连接中” until S_UP or an error appears.
         var up = false;
+        var lastDiagRaw = '';
         for (var i = 0; i < 120; i++) {
           await Future.delayed(const Duration(milliseconds: 200));
           try {
             final raw = await _ch.invokeMethod<String>('stats') ?? '';
+            if (raw != lastDiagRaw) {
+              lastDiagRaw = raw;
+              _diag('stats ${_clip(raw, 500)}');
+            }
             final st = RustStats.tryDecode(raw);
             if (st != null) {
               stats = st;
@@ -1887,11 +1930,17 @@ class AppState extends ChangeNotifier {
           if (lastError.isEmpty) {
             lastError = '连接超时（24 秒），请查看诊断日志';
           }
+          // Capture before stopping: after stopVpn the provider reports
+          // "disconnecting" and its logs are gone, which is why uploads
+          // arrived empty before.
+          final diag = await _diagnostics();
           try {
             await _ch.invokeMethod<bool>('stopVpn');
           } catch (_) {}
           stats = null;
-          _reportErrorOnce(lastError);
+          _lastReportedError = lastError;
+          await _reportAutomatic('connect-error', lastError,
+              logsOverride: diag);
         }
       } else {
         lastError = '未授予 VPN 权限';

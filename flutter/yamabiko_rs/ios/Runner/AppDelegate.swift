@@ -93,6 +93,26 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     }
   }
 
+  private func derivePsk(_ password: String) -> String {
+    if password.isEmpty { return "" }
+    let key = String(cString: ym_derive_psk(password))
+    return key.isEmpty ? password : "psk:" + key
+  }
+
+  /// Lanes are `name<US>server<US>password<US>sni<US>paths`, one per line.
+  /// Replace every password with its derived key before crossing into the
+  /// extension.
+  private func encodeLanes(_ lanes: String) -> String {
+    if lanes.isEmpty { return lanes }
+    return lanes.components(separatedBy: "\n").map { line in
+      var fields = line.components(separatedBy: "\u{1F}")
+      if fields.count >= 3, !fields[2].isEmpty {
+        fields[2] = derivePsk(fields[2])
+      }
+      return fields.joined(separator: "\u{1F}")
+    }.joined(separator: "\n")
+  }
+
   private func startVpn(_ args: [String: Any], _ result: @escaping FlutterResult) {
     let server = args["server"] as? String ?? ""
     let password = args["password"] as? String ?? ""
@@ -100,12 +120,16 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
       result(FlutterError(code: "config", message: "server and password are required", details: nil)); return
     }
     let split = args["split"] as? String ?? "rule"
+    let lanesText = args["lanes"] as? String ?? ""
     let cfg: [String: Any] = [
       "server": server,
-      "password": password,
+      // Argon2id needs 64 MiB, but NetworkExtension limits this process to
+      // about 15 MB. Derive here (the app's process) and hand the key to the
+      // extension, as upstream iOS does with MobilePrimeKeys.
+      "password": derivePsk(password),
       "sni": args["sni"] as? String ?? "www.cloudflare.com",
       "rules": args["rules"] as? String ?? "",
-      "lanes": args["lanes"] as? String ?? "",
+      "lanes": encodeLanes(lanesText),
       "paths": args["paths"] as? Int ?? 1,
       "domestic": split == "global" ? "" : (args["domestic"] as? String ?? "cn"),
     ]

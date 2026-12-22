@@ -7,6 +7,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   private var reading = false
   private var relay: LocalTlsRelay?
   private var outTimer: DispatchSourceTimer?
+  private var watchTimer: DispatchSourceTimer?
   private let outQueue = DispatchQueue(label: "marmot.out")
   private let readQueue = DispatchQueue(label: "marmot.in")
   private var trace: [String] = []
@@ -17,6 +18,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     trace.append("tunnel: \(s)")
     if trace.count > 80 { trace.removeFirst(trace.count - 80) }
     traceLock.unlock()
+  }
+
+  override init() {
+    super.init()
+    note("provider init")
   }
 
   override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
@@ -69,6 +75,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         self.reading = true
         self.readLoop()
         self.startOutLoop()
+        self.watchCore()
         completionHandler(nil)
       }
     }
@@ -125,9 +132,27 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     outTimer = timer
   }
 
+  /// A core that ended by itself takes the VPN down with it, with its error.
+  /// Upstream's iOS extension does the same (watchCore/cancelTunnelWithError).
+  private func watchCore() {
+    let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+    timer.schedule(deadline: .now() + 2, repeating: 2)
+    timer.setEventHandler { [weak self] in
+      guard let self, self.reading, ym_running() == 0 else { return }
+      self.reading = false
+      let why = String(cString: ym_error())
+      self.note("core ended: \(why)")
+      self.cancelTunnelWithError(NSError(domain: "marmot", code: 4,
+        userInfo: [NSLocalizedDescriptionKey: why.isEmpty ? "隧道核心已停止" : why]))
+    }
+    timer.resume()
+    watchTimer = timer
+  }
+
   override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
     reading = false
     outTimer?.cancel(); outTimer = nil
+    watchTimer?.cancel(); watchTimer = nil
     ym_stop()
     relay?.stop(); relay = nil
     completionHandler()
