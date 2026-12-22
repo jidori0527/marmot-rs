@@ -109,7 +109,8 @@
 - **验证（MuMu，v0.2.5）**：`cargo test` 27 通过（tsubasa-core 25 + yamabiko-android 2）；规则包日志 352,694 条 / 解析 94 ms；手工规则 example.com 精确=直连时 `direct=1 sfx=0` 且 example.com 载入；`www.apple.com`（规则包 direct 后缀）载入且 direct=1；paths=4 仪表盘 4/4 活跃；域名查询 `www.apple.com → 直连（命中规则）`；流量账本今日有累计；IP 查询显示出口归属；延迟探测显示 240 ms / 465 ms。
 - **已完成**：`-client-to-client`（v0.9.0：NL 节点 TSUBASA_FLAGS 已启用）；按地址自动拉规则包（自定义规则集，v0.4.9 起）。
 - **v0.10.0 已完成**：DNS 规则台（核心 `names.rs`，IPv4 UDP DNS 直连/拦截/通过）、`names.probe`（国内 DNS 解析 + 国内登记表判断）。
-- **仍未做**：通用上游 TCP/TLS look（当前为自有 relay 方案）。
+- **v0.11.0**：iOS 也接入本地 TLS relay 回退（`ios/Shared/LocalTlsRelay.swift`，`NWConnection` + 同一 length-prefixed framing，UDP 无应答自动走 8443/TLS）。
+- **仍未做**：通用上游 TCP/TLS look（当前均为自有 relay 方案）。
 
 
 ## 0.2.4 新增（同步上游 300.04 / 300.05 到 Rust 重写）

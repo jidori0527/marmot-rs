@@ -78,6 +78,7 @@
   - [x] v0.9.0：iOS（Rust core + SwiftUI + NetworkExtension）——`crates/yamabiko-ios` C ABI、`ios/` 工程、`ios.yml` CI；unsigned IPA
   - [x] v0.9.0：`-client-to-client`（NL 节点已启用）；按地址自动拉规则包 = 自定义规则集（v0.4.9 起已存在）
   - [x] v0.10.0：DNS 规则台（IPv4 UDP:53 直连/拦截/通过）与 names.probe；iOS 节点/规则/通道/DNS 台/图标；Android 同步
+  - [x] v0.11.0：iOS 本地 TLS relay 回退（NWConnection，UDP 无应答时自动转 8443/TLS，沿用 Android 同一 framing）
   - [ ] 仍未做：通用上游 TCP/TLS look
   - [ ] 多路径核心（paths / PORTS / 端口跳跃切换 / pathSet）
 - **M2 Android**（`crates/yamabiko-android` + `android/`）
