@@ -1406,8 +1406,9 @@ class AppState extends ChangeNotifier {
         var lastDiagStatus = '';
         for (var i = 0; i < 120; i++) {
           await Future.delayed(const Duration(milliseconds: 200));
+          var vs = '';
           try {
-            final vs = await _ch.invokeMethod<String>('vpnStatus') ?? '';
+            vs = await _ch.invokeMethod<String>('vpnStatus') ?? '';
             if (vs != lastDiagStatus) {
               lastDiagStatus = vs;
               _diag('vpnStatus=$vs');
@@ -1426,10 +1427,14 @@ class AppState extends ChangeNotifier {
                 up = true;
                 break;
               }
-              if (st.err.isNotEmpty) {
-                lastError = st.err;
-                break;
-              }
+              // While the extension is still starting, provider messages can
+              // come back empty ("扩展返回空 stats") or say the core has not
+              // started yet. That is a transient connecting state, not a
+              // failure. Breaking here made startVpn call stopVpn() one second
+              // after start — the extension logged stopTunnel reason=1 and
+              // never got to finish its 20 s handshake.
+              if (st.err.isNotEmpty) lastError = st.err;
+              if (vs == 'disconnected' || vs == 'invalid') break;
             }
           } catch (_) {}
         }
@@ -1441,7 +1446,11 @@ class AppState extends ChangeNotifier {
           notifyListeners();
           return;
         }
-        if (lastError.isEmpty) lastError = '切换超时（24 秒），请查看诊断日志';
+        if (lastError.isEmpty ||
+            lastError.contains('扩展返回空 stats') ||
+            lastError.contains('核心尚未启动')) {
+          lastError = '切换超时（24 秒），请查看诊断日志';
+        }
         pendingDiag = await _diagnostics();
         pendingError = lastError;
       }
@@ -1921,8 +1930,9 @@ class AppState extends ChangeNotifier {
         var lastDiagStatus = '';
         for (var i = 0; i < 120; i++) {
           await Future.delayed(const Duration(milliseconds: 200));
+          var vs = '';
           try {
-            final vs = await _ch.invokeMethod<String>('vpnStatus') ?? '';
+            vs = await _ch.invokeMethod<String>('vpnStatus') ?? '';
             if (vs != lastDiagStatus) {
               lastDiagStatus = vs;
               _diag('vpnStatus=$vs');
@@ -1941,10 +1951,14 @@ class AppState extends ChangeNotifier {
                 up = true;
                 break;
               }
-              if (st.err.isNotEmpty) {
-                lastError = st.err;
-                break;
-              }
+              // While the extension is still starting, provider messages can
+              // come back empty ("扩展返回空 stats") or say the core has not
+              // started yet. That is a transient connecting state, not a
+              // failure. Breaking here made startVpn call stopVpn() one second
+              // after start — the extension logged stopTunnel reason=1 and
+              // never got to finish its 20 s handshake.
+              if (st.err.isNotEmpty) lastError = st.err;
+              if (vs == 'disconnected' || vs == 'invalid') break;
             }
           } catch (_) {}
         }
@@ -1953,7 +1967,9 @@ class AppState extends ChangeNotifier {
           since = DateTime.now();
           _startTick();
         } else {
-          if (lastError.isEmpty) {
+          if (lastError.isEmpty ||
+              lastError.contains('扩展返回空 stats') ||
+              lastError.contains('核心尚未启动')) {
             lastError = '连接超时（24 秒），请查看诊断日志';
           }
           // Capture before stopping: after stopVpn the provider reports
