@@ -9,8 +9,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   private var outTimer: DispatchSourceTimer?
   private let outQueue = DispatchQueue(label: "marmot.out")
   private let readQueue = DispatchQueue(label: "marmot.in")
+  private var trace: [String] = []
+  private let traceLock = NSLock()
+
+  private func note(_ s: String) {
+    traceLock.lock()
+    trace.append("tunnel: \(s)")
+    if trace.count > 80 { trace.removeFirst(trace.count - 80) }
+    traceLock.unlock()
+  }
 
   override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
+    note("startTunnel entered")
     guard let proto = protocolConfiguration as? NETunnelProviderProtocol,
           let conf = proto.providerConfiguration,
           let server = conf[Shared.serverKey] as? String,
@@ -29,27 +39,33 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       // logs, because no packet ever reached the node.
       self.applySettings { error in
         if let error {
+          self.note("applySettings failed: \(error.localizedDescription)")
           completionHandler(error)
           return
         }
+        self.note("applySettings ok")
         let hostPort = server.split(separator: ":").first.map(String.init) ?? server
         let r = LocalTlsRelay(host: hostPort, port: 8443)
         r.start()
         self.relay = r
         let fallback = r.localPort > 0 ? "127.0.0.1:\(r.localPort)" : ""
+        self.note("relay local=\(r.localPort), starting core")
         if ym_start_ex(server, password, sni, rules, Int32(paths), domestic, lanes, fallback) != 0 {
           self.relay?.stop(); self.relay = nil
           completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: String(cString: ym_error())]))
           return
         }
         let ready = ym_wait_ready(25000)
+        self.note("wait_ready=\(ready)")
         if ready != 1 {
           let why = ready == 0 ? "连接超时" : String(cString: ym_error())
+          self.note("start failed: \(why); core log: \(String(cString: ym_logs()))")
           ym_stop()
           self.relay?.stop(); self.relay = nil
           completionHandler(NSError(domain: "marmot", code: 3, userInfo: [NSLocalizedDescriptionKey: why]))
           return
         }
+        self.note("core ready")
         self.reading = true
         self.readLoop()
         self.startOutLoop()
@@ -59,6 +75,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   }
 
   private func applySettings(done: @escaping (Error?) -> Void) {
+    note("applying tunnel settings")
     let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.9.0.1")
     let v4 = NEIPv4Settings(addresses: ["10.9.0.2"], subnetMasks: ["255.255.255.0"])
     v4.includedRoutes = [NEIPv4Route.default()]
@@ -67,7 +84,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     dns.matchDomains = [""]
     settings.dnsSettings = dns
     settings.mtu = NSNumber(value: 1400)
-    setTunnelNetworkSettings(settings, completionHandler: done)
+    DispatchQueue.main.async {
+      self.setTunnelNetworkSettings(settings) { error in
+        self.note("setTunnelNetworkSettings returned \(error?.localizedDescription ?? "ok")")
+        done(error)
+      }
+    }
   }
 
   private func readLoop() {
@@ -114,10 +136,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
     guard let text = String(data: messageData, encoding: .utf8) else { completionHandler?(nil); return }
     switch text {
-    case "stats": completionHandler?(Data(String(cString: ym_stats()).utf8))
-    case "logs": completionHandler?(Data(String(cString: ym_logs()).utf8))
+    case "stats":
+      let s = String(cString: ym_stats())
+      completionHandler?(Data((s.isEmpty ? "{\"up\":false,\"err\":\"核心尚未启动（\(traceSummary())）\"}" : s).utf8))
+    case "logs":
+      traceLock.lock()
+      let t = trace.joined(separator: "\n")
+      traceLock.unlock()
+      let core = String(cString: ym_logs())
+      let all = [t, core].filter { !$0.isEmpty }.joined(separator: "\n")
+      completionHandler?(Data(all.utf8))
     case "flows", "decisions", "hosts", "appTraffic": completionHandler?(Data("[]".utf8))
     default: completionHandler?(nil)
     }
+  }
+
+  private func traceSummary() -> String {
+    traceLock.lock()
+    let t = trace.last ?? ""
+    traceLock.unlock()
+    return t.replacingOccurrences(of: "\"", with: "'")
   }
 }
