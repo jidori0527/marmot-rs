@@ -5,7 +5,7 @@
 int32_t ym_start(const char *server, const char *password, const char *sni,
                  const char *rules, int32_t paths);
 int32_t ym_start_ex(const char *server, const char *password, const char *sni,
-                    const char *rules, int32_t paths, const char *domestic, const char *lanes);
+                    const char *rules, int32_t paths, const char *domestic, const char *lanes, const char *fallback);
 int32_t ym_wait_ready(int32_t ms);
 int32_t ym_input(const uint8_t *ptr, size_t len);
 int32_t ym_take(uint8_t *buf, size_t cap);

@@ -51,6 +51,8 @@ targets:
       - Shared
     dependencies:
       - sdk: NetworkExtension.framework
+      - sdk: Network.framework
+      - sdk: Security.framework
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.marmotrs.app.tunnel

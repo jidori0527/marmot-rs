@@ -5,6 +5,7 @@ import os
 final class PacketTunnelProvider: NEPacketTunnelProvider {
   private let log = Logger(subsystem: "marmot", category: "tunnel")
   private var reading = false
+  private var relay: LocalTlsRelay?
   private var outTimer: DispatchSourceTimer?
   private let outQueue = DispatchQueue(label: "marmot.out")
   private let readQueue = DispatchQueue(label: "marmot.in")
@@ -21,7 +22,12 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     let lanes = (conf[Shared.lanesKey] as? String) ?? ""
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
-      if ym_start_ex(server, password, sni, rules, 1, domestic, lanes) != 0 {
+      let hostPort = server.split(separator: ":").first.map(String.init) ?? server
+      let r = LocalTlsRelay(host: hostPort, port: 8443)
+      r.start()
+      self.relay = r
+      let fallback = r.localPort > 0 ? "127.0.0.1:\(r.localPort)" : ""
+      if ym_start_ex(server, password, sni, rules, 1, domestic, lanes, fallback) != 0 {
         completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: String(cString: ym_error())]))
         return
       }
@@ -91,6 +97,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     reading = false
     outTimer?.cancel(); outTimer = nil
     ym_stop()
+    relay?.stop(); relay = nil
     completionHandler()
   }
 

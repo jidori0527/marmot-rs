@@ -94,16 +94,26 @@ fn parse_lanes(text: &str) -> Vec<LaneCfg> {
 }
 
 fn run_engine(server: String, password: String, sni: String, rules_text: String,
-              paths: usize, domestic: String, lanes_text: String) {
+              paths: usize, domestic: String, lanes_text: String, fallback: String) {
     let psk = tsubasa_core::crypto::derive_psk(password.as_bytes());
     let sock = match UdpSocket::bind("0.0.0.0:0") {
         Ok(s) => s,
         Err(e) => { set_err(format!("bind: {e}")); return; }
     };
     if let Err(e) = sock.connect(&server) { set_err(format!("connect: {e}")); return; }
-    let mut tunnel = match Tunnel::connect_look_paths(sock, psk, &sni, Duration::from_secs(25), paths.max(1)) {
+    let mut tunnel = match Tunnel::connect_look_paths(sock, psk, &sni, Duration::from_secs(20), paths.max(1)) {
         Ok(t) => t,
-        Err(e) => { set_err(format!("handshake: {e}")); return; }
+        Err(e) => {
+            if !fallback.is_empty() {
+                log(&format!("handshake: UDP no answer, trying TLS fallback {fallback}"));
+                let fs = match UdpSocket::bind("127.0.0.1:0") { Ok(s) => s, Err(fe) => { set_err(format!("fallback bind: {fe}")); return; } };
+                if let Err(fe) = fs.connect(&fallback) { set_err(format!("fallback connect: {fe}")); return; }
+                match Tunnel::connect_look_paths(fs, psk, &sni, Duration::from_secs(15), paths.max(1)) {
+                    Ok(t) => { log("handshake: TLS fallback succeeded"); t }
+                    Err(fe) => { set_err(format!("handshake: {e}; TLS fallback: {fe}")); return; }
+                }
+            } else { set_err(format!("handshake: {e}")); return; }
+        }
     };
     log(&format!("tunnel up: session {:08x} paths {}", tunnel.session.id(), tunnel.path_count()));
 
@@ -228,26 +238,26 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
 pub extern "C" fn ym_start(server: *const c_char, password: *const c_char, sni: *const c_char,
                            rules: *const c_char, paths: i32) -> i32 {
     ym_start_ex(server, password, sni, rules, paths, b"".as_ptr() as *const c_char,
-                b"".as_ptr() as *const c_char)
+                b"".as_ptr() as *const c_char, b"".as_ptr() as *const c_char)
 }
 
 #[no_mangle]
 pub extern "C" fn ym_start_ex(server: *const c_char, password: *const c_char, sni: *const c_char,
                               rules: *const c_char, paths: i32, domestic: *const c_char,
-                              lanes: *const c_char) -> i32 {
+                              lanes: *const c_char, fallback: *const c_char) -> i32 {
     STOP.store(false, Ordering::SeqCst);
     READY.store(0, Ordering::SeqCst);
     if let Ok(mut g) = err().lock() { g.clear(); }
     if let Ok(mut q) = in_q().lock() { q.clear(); }
     if let Ok(mut q) = out_q().lock() { q.clear(); }
     let server = cstr(server); let password = cstr(password); let sni = cstr(sni); let rules_text = cstr(rules);
-    let domestic = cstr(domestic); let lanes = cstr(lanes);
+    let domestic = cstr(domestic); let lanes = cstr(lanes); let fallback = cstr(fallback);
     if server.is_empty() || password.is_empty() {
         set_err("server and password are required".into());
         return -1;
     }
     let paths = paths.max(1) as usize;
-    thread::spawn(move || run_engine(server, password, sni, rules_text, paths, domestic, lanes));
+    thread::spawn(move || run_engine(server, password, sni, rules_text, paths, domestic, lanes, fallback));
     0
 }
 

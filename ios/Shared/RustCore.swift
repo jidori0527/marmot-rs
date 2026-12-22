@@ -12,14 +12,16 @@ enum RustCore {
       }
     }
   }
-  static func startEx(server: String, password: String, sni: String, rules: String, paths: Int32 = 1, domestic: String = "cn", lanes: String = "") -> Int32 {
+  static func startEx(server: String, password: String, sni: String, rules: String, paths: Int32 = 1, domestic: String = "cn", lanes: String = "", fallback: String = "") -> Int32 {
     server.withCString { s in
       password.withCString { p in
         sni.withCString { n in
           rules.withCString { r in
             domestic.withCString { d in
               lanes.withCString { l in
-                ym_start_ex(s, p, n, r, paths, d, l)
+                fallback.withCString { f in
+                  ym_start_ex(s, p, n, r, paths, d, l, f)
+                }
               }
             }
           }
