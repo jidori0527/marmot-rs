@@ -38,10 +38,13 @@ class LocalTlsRelay(private val host: String, private val port: Int) {
 
     private fun run() {
         while (!closed) {
-            val ctx = SSLContext.getInstance("TLS")
-            ctx.init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
-            val s = ctx.socketFactory.createSocket(host, port) as SSLSocket
             try {
+                val ctx = SSLContext.getInstance("TLS")
+                ctx.init(null, arrayOf<TrustManager>(trustAll), SecureRandom())
+                // createSocket performs the TCP connect: it can throw
+                // ConnectException (ECONNREFUSED) before the handshake, so it
+                // must be inside the try or the relay thread crashes the app.
+                val s = ctx.socketFactory.createSocket(host, port) as SSLSocket
                 s.soTimeout = 8000
                 s.startHandshake()
                 s.soTimeout = 0
