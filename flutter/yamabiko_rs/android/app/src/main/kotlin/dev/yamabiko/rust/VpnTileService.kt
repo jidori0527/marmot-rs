@@ -1,6 +1,8 @@
 package dev.yamabiko.rust
 
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -75,7 +77,15 @@ class VpnTileService : TileService() {
     companion object {
         private var visible: WeakReference<VpnTileService>? = null
 
-        fun refresh() {
+        fun refresh(context: Context) {
+            val app = context.applicationContext
+            // Ask the system to rebind the tile even when it is not currently
+            // visible (the shade is collapsed after a tap). Without this, MIUI
+            // may keep the old icon until the next manual rebind.
+            TileService.requestListeningState(
+                app,
+                ComponentName(app, VpnTileService::class.java)
+            )
             android.os.Handler(android.os.Looper.getMainLooper()).post { visible?.get()?.render() }
         }
     }
