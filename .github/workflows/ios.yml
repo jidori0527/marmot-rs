@@ -39,7 +39,7 @@ jobs:
           xcodebuild -project MarmotRS.xcodeproj -target MarmotTunnel -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet
-          find ios -name '*.appex' -maxdepth 8 -print
+          find build -name '*.appex' -maxdepth 8 -print
       - name: Flutter iOS build
         run: |
           cd flutter/yamabiko_rs
