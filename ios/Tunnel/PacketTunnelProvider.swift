@@ -20,6 +20,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     let rules = (conf[Shared.rulesKey] as? String) ?? ""
     let domestic = (conf[Shared.domesticKey] as? String) ?? "cn"
     let lanes = (conf[Shared.lanesKey] as? String) ?? ""
+    let paths = (conf["paths"] as? Int) ?? 1
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
       let hostPort = server.split(separator: ":").first.map(String.init) ?? server
@@ -27,7 +28,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       r.start()
       self.relay = r
       let fallback = r.localPort > 0 ? "127.0.0.1:\(r.localPort)" : ""
-      if ym_start_ex(server, password, sni, rules, 1, domestic, lanes, fallback) != 0 {
+      if ym_start_ex(server, password, sni, rules, Int32(paths), domestic, lanes, fallback) != 0 {
         completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: String(cString: ym_error())]))
         return
       }

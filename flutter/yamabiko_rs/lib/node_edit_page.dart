@@ -235,6 +235,9 @@ class _NodeEditPageState extends State<NodeEditPage> {
     T value,
     ValueChanged<T> onChanged,
   ) {
+    final i = values.indexOf(value);
+    final current = i >= 0 ? labels[i] : (labels.isEmpty ? '' : labels.first);
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return Padding(
       padding: const EdgeInsets.only(top: 10, bottom: 4),
       child: Column(
@@ -248,12 +251,81 @@ class _NodeEditPageState extends State<NodeEditPage> {
               color: YamabikoColors.muted(context),
             ),
           ),
-          const SizedBox(height: 8),
-          SegmentedControl<T>(
-            values: values,
-            labels: labels,
-            value: value,
-            onChanged: onChanged,
+          const SizedBox(height: 6),
+          InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () async {
+              final picked = await showModalBottomSheet<T>(
+                context: context,
+                backgroundColor: dark ? const Color(0xFF1F2024) : Colors.white,
+                shape: const RoundedRectangleBorder(
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+                ),
+                builder: (ctx) => SafeArea(
+                  top: false,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
+                          child: Text(
+                            label,
+                            style: const TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        for (var j = 0; j < values.length; j++)
+                          ListTile(
+                            dense: true,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            title: Text(labels[j]),
+                            trailing: j == i
+                                ? Icon(Icons.check_rounded,
+                                    color: YamabikoColors.green)
+                                : null,
+                            onTap: () => Navigator.pop(ctx, values[j]),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+              if (picked != null) onChanged(picked);
+            },
+            child: Container(
+              height: 48,
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: dark
+                    ? Colors.white.withValues(alpha: 0.06)
+                    : const Color(0xFFF1F2F6),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      current,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    Icons.expand_more_rounded,
+                    color: YamabikoColors.muted(context),
+                  ),
+                ],
+              ),
+            ),
           ),
         ],
       ),
@@ -450,8 +522,8 @@ class _NodeEditPageState extends State<NodeEditPage> {
                     ),
                     const SizedBox(height: 8),
                     Text(
-                      'Rust 核心当前生效：TLS 域名、端口跳跃（每次连接在范围内选端口）、内网地址（IPv4，可叠加 IPv6）；'
-                      '握手伪装 / 伪装协议 / 传输策略 / 多路径并发随节点保存，待核心支持后生效。',
+                      'Rust 核心当前生效：TLS 域名、内网地址（IPv4，可叠加 IPv6）；连接优先使用节点主端口。'
+                      '握手伪装 / 传输策略随节点保存，待核心支持后生效。',
                       style: TextStyle(
                         fontSize: 11.5,
                         height: 1.5,

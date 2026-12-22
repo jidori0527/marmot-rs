@@ -1351,10 +1351,6 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       var server = baseServer;
-      final hr = node.hopRange;
-      if (hr != null) {
-        server = node.serverAt(hr.$1 + _rng.nextInt(hr.$2 - hr.$1 + 1));
-      }
       var tunAddr = node.tunAddr.trim();
       if (ipv6Mode == 'tunnel' &&
           !tunAddr.split(',').any((e) => e.contains(':'))) {
@@ -1836,10 +1832,6 @@ class AppState extends ChangeNotifier {
       // 端口跳跃: a random port of the configured range for this connect
       // (the node's firewall forwards the whole range to its listener).
       var server = baseServer;
-      final hr = node.hopRange;
-      if (hr != null) {
-        server = node.serverAt(hr.$1 + _rng.nextInt(hr.$2 - hr.$1 + 1));
-      }
       // route.ipv6 = tunnel: the stack carries IPv6 when 内网地址 names an
       // IPv6 address. Blank/4-only 内网地址 gets the default fd09::2/64; in
       // block mode the IPv6 address is left out and IPv6 stays on the phone.

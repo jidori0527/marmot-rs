@@ -635,6 +635,7 @@ class _SpeedCard extends StatelessWidget {
         : s.upHistory;
     final dark = Theme.of(context).brightness == Brightness.dark;
     return AppCard(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -779,7 +780,7 @@ class _SpeedMini extends StatelessWidget {
     final num = rate.first;
     final unit = rate.length > 1 ? rate[1] : '';
     return Container(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
       decoration: BoxDecoration(
         color: dark ? YamabikoColors.tileDark : YamabikoColors.tile,
         borderRadius: BorderRadius.circular(18),
@@ -803,7 +804,7 @@ class _SpeedMini extends StatelessWidget {
               Text(
                 num,
                 style: const TextStyle(
-                  fontSize: 26,
+                  fontSize: 23,
                   fontWeight: FontWeight.w800,
                   letterSpacing: -0.5,
                 ),
@@ -819,7 +820,7 @@ class _SpeedMini extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 1),
           Text(
             '累计 $total',
             style: TextStyle(
@@ -827,14 +828,16 @@ class _SpeedMini extends StatelessWidget {
               color: YamabikoColors.muted(context),
             ),
           ),
-          const SizedBox(height: 6),
-          SizedBox(
-            height: 26,
-            width: double.infinity,
-            child: RepaintBoundary(
-              child: CustomPaint(painter: _SparkPainter(points, color)),
+          if (points.length >= 2) ...[
+            const SizedBox(height: 5),
+            SizedBox(
+              height: 18,
+              width: double.infinity,
+              child: RepaintBoundary(
+                child: CustomPaint(painter: _SparkPainter(points, color)),
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );

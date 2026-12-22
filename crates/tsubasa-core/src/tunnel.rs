@@ -226,6 +226,7 @@ impl Tunnel {
     ) -> Result<Tunnel, String> {
         Self::tune_udp(&sock);
         let n = paths.clamp(1, MAX_PATHS);
+        let sni = { let s = sni.trim(); if s.is_empty() { "www.cloudflare.com" } else { s } };
         let tmpl = chrome_quic().map_err(|e| format!("chrome template: {e}"))?;
         let (mut hs, flight) =
             ClientHandshake::start(&tmpl, psk, sni, chrome_quic_params(), Shape::default())

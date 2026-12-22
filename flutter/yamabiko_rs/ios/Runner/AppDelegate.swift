@@ -106,6 +106,7 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
       "sni": args["sni"] as? String ?? "www.cloudflare.com",
       "rules": args["rules"] as? String ?? "",
       "lanes": args["lanes"] as? String ?? "",
+      "paths": args["paths"] as? Int ?? 1,
       "domestic": split == "global" ? "" : (args["domestic"] as? String ?? "cn"),
     ]
     let mgr = manager ?? NETunnelProviderManager()
