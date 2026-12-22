@@ -1,7 +1,6 @@
 import Flutter
 import UIKit
 import NetworkExtension
-import Security
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
@@ -144,8 +143,7 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
             "appex": appexID,
             "appexExists": info.map { FileManager.default.fileExists(atPath: $0.path) } ?? false,
             "group": SharedStore.groupID ?? "",
-            "groups": SharedStore.candidates(),
-            "ent": entitlementSummary()]
+            "groups": SharedStore.candidates()]
   }
 
   private func startVpn(_ args: [String: Any], _ result: @escaping FlutterResult) {
@@ -261,21 +259,6 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     } else {
       result("")
     }
-  }
-
-  private func entitlementSummary() -> [String: Any] {
-    guard let task = SecTaskCreateFromSelf(nil) else { return [:] }
-    func value(_ key: String) -> Any? {
-      guard let v = SecTaskCopyValueForEntitlement(task, key as CFString, nil) else { return nil }
-      return v.takeRetainedValue()
-    }
-    return [
-      "appid": value("application-identifier") as? String ?? "",
-      "team": value("com.apple.developer.team-identifier") as? String ?? "",
-      "ne": value("com.apple.developer.networking.networkextension") as? [String] ?? [],
-      "vpn": value("com.apple.developer.networking.vpn.api") as? [String] ?? [],
-      "gettask": value("get-task-allow") as? Bool ?? false,
-    ]
   }
 
   private func probeName(_ host: String, _ result: @escaping FlutterResult) {
