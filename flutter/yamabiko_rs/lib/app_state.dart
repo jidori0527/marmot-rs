@@ -1397,9 +1397,15 @@ class AppState extends ChangeNotifier {
       if (ok == true) {
         var up = false;
         var lastDiagRaw = '';
+        var lastDiagStatus = '';
         for (var i = 0; i < 120; i++) {
           await Future.delayed(const Duration(milliseconds: 200));
           try {
+            final vs = await _ch.invokeMethod<String>('vpnStatus') ?? '';
+            if (vs != lastDiagStatus) {
+              lastDiagStatus = vs;
+              _diag('vpnStatus=$vs');
+            }
             final raw = await _ch.invokeMethod<String>('stats') ?? '';
             if (raw != lastDiagRaw) {
               lastDiagRaw = raw;
@@ -1900,9 +1906,15 @@ class AppState extends ChangeNotifier {
         // was ignored). Stay in “连接中” until S_UP or an error appears.
         var up = false;
         var lastDiagRaw = '';
+        var lastDiagStatus = '';
         for (var i = 0; i < 120; i++) {
           await Future.delayed(const Duration(milliseconds: 200));
           try {
+            final vs = await _ch.invokeMethod<String>('vpnStatus') ?? '';
+            if (vs != lastDiagStatus) {
+              lastDiagStatus = vs;
+              _diag('vpnStatus=$vs');
+            }
             final raw = await _ch.invokeMethod<String>('stats') ?? '';
             if (raw != lastDiagRaw) {
               lastDiagRaw = raw;

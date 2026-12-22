@@ -58,6 +58,8 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
       result(true)
     case "vpnActive":
       result(manager?.connection.status == .connected)
+    case "vpnStatus":
+      result(statusText)
     case "filesDir":
       result(NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? "")
     case "stats": send("stats", result)
@@ -191,7 +193,7 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
         let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         DispatchQueue.main.async {
           if method == "stats" {
-            result(text.isEmpty ? "{\"up\":false,\"err\":\"扩展返回空 stats\"}" : text)
+            result(text.isEmpty ? "{\"up\":false,\"err\":\"扩展返回空 stats（\(self.statusText)）\"}" : text)
           } else if method == "logs" {
             result(text.isEmpty ? "扩展没有返回日志（\(self.statusText)）" : text)
           } else {

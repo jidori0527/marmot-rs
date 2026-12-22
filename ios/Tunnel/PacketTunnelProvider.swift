@@ -37,6 +37,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     let domestic = (conf[Shared.domesticKey] as? String) ?? "cn"
     let lanes = (conf[Shared.lanesKey] as? String) ?? ""
     let paths = (conf["paths"] as? Int) ?? 1
+    self.note("cfg psk=\(password.hasPrefix("psk:")) server=\(server) paths=\(paths) lanes=\(lanes.isEmpty ? 0 : lanes.components(separatedBy: "\n").filter { !$0.isEmpty }.count) rules=\(rules.count)")
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
       // Install the tunnel settings first: NetworkExtension may withhold the
@@ -46,6 +47,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       self.applySettings { error in
         if let error {
           self.note("applySettings failed: \(error.localizedDescription)")
+          self.upload("iOS tunnel applySettings failed: \(error.localizedDescription)")
           completionHandler(error)
           return
         }
@@ -57,15 +59,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let fallback = r.localPort > 0 ? "127.0.0.1:\(r.localPort)" : ""
         self.note("relay local=\(r.localPort), starting core")
         if ym_start_ex(server, password, sni, rules, Int32(paths), domestic, lanes, fallback) != 0 {
+          let why = String(cString: ym_error())
+          self.note("start core failed: \(why)")
+          self.upload("iOS tunnel start core failed: \(why)")
           self.relay?.stop(); self.relay = nil
-          completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: String(cString: ym_error())]))
+          completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: why]))
           return
         }
         let ready = ym_wait_ready(25000)
         self.note("wait_ready=\(ready)")
         if ready != 1 {
           let why = ready == 0 ? "连接超时" : String(cString: ym_error())
-          self.note("start failed: \(why); core log: \(String(cString: ym_logs()))")
+          let coreLog = String(cString: ym_logs())
+          self.note("start failed: \(why); core log: \(coreLog)")
+          self.upload("iOS tunnel not ready: \(why)", extra: coreLog)
           ym_stop()
           self.relay?.stop(); self.relay = nil
           completionHandler(NSError(domain: "marmot", code: 3, userInfo: [NSLocalizedDescriptionKey: why]))
@@ -142,6 +149,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       self.reading = false
       let why = String(cString: ym_error())
       self.note("core ended: \(why)")
+      self.upload("iOS core ended: \(why)")
       self.cancelTunnelWithError(NSError(domain: "marmot", code: 4,
         userInfo: [NSLocalizedDescriptionKey: why.isEmpty ? "隧道核心已停止" : why]))
     }
@@ -150,6 +158,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   }
 
   override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+    note("stopTunnel reason=\(reason.rawValue)")
+    if reason.rawValue != 1 && reason.rawValue != 12 {
+      upload("iOS tunnel stopped reason=\(reason.rawValue)")
+    }
     reading = false
     outTimer?.cancel(); outTimer = nil
     watchTimer?.cancel(); watchTimer = nil
@@ -174,6 +186,34 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     case "flows", "decisions", "hosts", "appTraffic": completionHandler?(Data("[]".utf8))
     default: completionHandler?(nil)
     }
+  }
+
+  private func traceText() -> String {
+    traceLock.lock()
+    let t = trace.joined(separator: "\n")
+    traceLock.unlock()
+    return t
+  }
+
+  /// Upload from the extension itself. sendProviderMessage only works while the
+  /// extension is alive; this catches failures and system-initiated stops.
+  private func upload(_ message: String, extra: String = "") {
+    let body = traceText() + (extra.isEmpty ? "" : "\n-- core --\n" + extra)
+    let payload: [String: Any] = [
+      "kind": "ios-tunnel",
+      "message": message,
+      "logs": String(body.suffix(6000)),
+      "meta": "Marmot Rust 0.17.0 · \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")",
+    ]
+    guard let url = URL(string: "https://feedback.1122275.xyz/feedback"),
+          let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+    var req = URLRequest(url: url)
+    req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.httpBody = data
+    let sem = DispatchSemaphore(value: 0)
+    URLSession.shared.dataTask(with: req) { _, _, _ in sem.signal() }.resume()
+    _ = sem.wait(timeout: .now() + 2.5)
   }
 
   private func traceSummary() -> String {
