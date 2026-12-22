@@ -11,7 +11,12 @@ use crate::mimic::{chrome_quic, chrome_quic_params, ClientHandshake, Shape};
 /// Milliseconds for the look handshake against `server`, or None on timeout
 /// / error.  At most `timeout` is spent.
 pub fn look_rtt(server: &str, psk: [u8; 32], sni: &str, timeout: Duration) -> Option<u64> {
-    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    let sock = UdpSocket::bind(if server.trim_start().starts_with('[') {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    })
+    .ok()?;
     sock.connect(server).ok()?;
     let tmpl = chrome_quic().ok()?;
     let (mut hs, flight) =

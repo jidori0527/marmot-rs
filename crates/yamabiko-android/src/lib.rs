@@ -386,6 +386,14 @@ fn parse_lanes(text: &str) -> Vec<LaneCfg> {
     out
 }
 
+fn bind_udp_for(target: &str) -> std::io::Result<UdpSocket> {
+    if target.trim_start().starts_with('[') {
+        UdpSocket::bind("[::]:0")
+    } else {
+        UdpSocket::bind("0.0.0.0:0")
+    }
+}
+
 fn run_tun(
     fd: RawFd,
     server: &str,
@@ -417,7 +425,7 @@ fn run_tun(
     let mut last_err = String::new();
     let mut target = server.to_string();
     for attempt in 0..2 {
-        let sock = match UdpSocket::bind("0.0.0.0:0") {
+        let sock = match bind_udp_for(&target) {
             Ok(s) => s,
             Err(e) => {
                 last_err = format!("bind: {e}");
@@ -444,7 +452,7 @@ fn run_tun(
                     // is the only path when the whole UDP range is filtered.
                     if !fallback.is_empty() {
                         log(&format!("handshake: UDP no answer, trying TLS fallback {fallback}"));
-                        if let Ok(fs) = UdpSocket::bind("0.0.0.0:0") {
+                        if let Ok(fs) = bind_udp_for(fallback) {
                             if fs.connect(fallback).is_ok() {
                                 match Tunnel::connect_look_paths(
                                     fs,
@@ -490,7 +498,7 @@ fn run_tun(
     let mut lane_map: std::collections::HashMap<String, u8> = std::collections::HashMap::new();
     for cfg in parse_lanes(lanes_text) {
         let lpsk = tsubasa_core::crypto::derive_psk(cfg.password.as_bytes());
-        let sock = match UdpSocket::bind("0.0.0.0:0") {
+        let sock = match bind_udp_for(&cfg.server) {
             Ok(s) => s,
             Err(e) => {
                 log(&format!("lane {}: bind: {e}", cfg.name));
