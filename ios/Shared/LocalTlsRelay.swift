@@ -61,11 +61,12 @@ final class LocalTlsRelay {
     while running {
       var from = sockaddr_in()
       var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+      let cap = buf.count
       let n = buf.withUnsafeMutableBytes { raw -> Int in
         let b = raw.bindMemory(to: UInt8.self).baseAddress
         return withUnsafeMutablePointer(to: &from) { p in
           p.withMemoryRebound(to: sockaddr.self, capacity: 1) { addr in
-            recvfrom(fd, b, buf.count, 0, addr, &len)
+            recvfrom(fd, b, cap, 0, addr, &len)
           }
         }
       }
