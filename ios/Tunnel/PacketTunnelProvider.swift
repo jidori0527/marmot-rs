@@ -160,7 +160,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
   override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
     note("stopTunnel reason=\(reason.rawValue)")
-    if reason.rawValue != 1 && reason.rawValue != 12 {
+    // 1 userInitiated, 8 idleTimeout, 11 superceded, 12 userLogout, 15 sleep,
+    // 16 appUpdate: normal lifecycle, not a tunnel failure.
+    if reason.rawValue != 1 && reason.rawValue != 8 && reason.rawValue != 11 &&
+        reason.rawValue != 12 && reason.rawValue != 15 && reason.rawValue != 16 {
       upload("iOS tunnel stopped reason=\(reason.rawValue)")
     }
     reading = false

@@ -52,12 +52,13 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     switch call.method {
     case "finishTile": result(nil)
     case "startVpn": startVpn(args, result)
-    case "switchVpn": startVpn(args, result)
+    case "switchVpn": startVpn(args, result, replace: true)
     case "stopVpn":
       manager?.connection.stopVPNTunnel()
       result(true)
     case "vpnActive":
-      result(manager?.connection.status == .connected)
+      let st = manager?.connection.status
+      result(st == .connected || st == .connecting || st == .reasserting)
     case "vpnStatus":
       result(statusText)
     case "bundleInfo":
@@ -146,7 +147,7 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
             "groups": SharedStore.candidates()]
   }
 
-  private func startVpn(_ args: [String: Any], _ result: @escaping FlutterResult) {
+  private func startVpn(_ args: [String: Any], _ result: @escaping FlutterResult, replace: Bool = false) {
     let server = args["server"] as? String ?? ""
     let password = args["password"] as? String ?? ""
     if server.isEmpty || password.isEmpty {
@@ -186,14 +187,34 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
         }
         DispatchQueue.main.async {
           self?.manager = mgr
-          do {
-            try mgr.connection.startVPNTunnel()
-            result(true)
-          } catch {
-            result(FlutterError(code: "start", message: error.localizedDescription, details: nil))
-          }
+          self?.beginTunnel(mgr, replace: replace, result)
         }
       }
+    }
+  }
+
+  /// Starting a second session on the same manager makes iOS stop the first
+  /// one with NEProviderStopReasonSuperceded (11), so a normal start must not
+  /// call startVPNTunnel() while a tunnel is already connecting/connected.
+  private func beginTunnel(_ mgr: NETunnelProviderManager, replace: Bool, tries: Int = 0,
+                           _ result: @escaping FlutterResult) {
+    let st = mgr.connection.status
+    SharedStore.appendLog("app: beginTunnel status=\(st.rawValue) replace=\(replace ? 1 : 0) tries=\(tries)")
+    if !replace && (st == .connected || st == .connecting || st == .reasserting) {
+      result(true)
+      return
+    }
+    if st == .disconnecting && tries < 30 {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+        self?.beginTunnel(mgr, replace: replace, tries: tries + 1, result)
+      }
+      return
+    }
+    do {
+      try mgr.connection.startVPNTunnel()
+      result(true)
+    } catch {
+      result(FlutterError(code: "start", message: error.localizedDescription, details: nil))
     }
   }
 

@@ -759,6 +759,14 @@ class AppState extends ChangeNotifier {
     await sp.setBool('auto_report', v);
   }
 
+  /// Empty/placeholder stats while the provider is still starting. These are
+  /// not tunnel failures and must not stop the tunnel or auto-report an error.
+  static bool _isTransientStatsError(String e) =>
+      e.contains('扩展返回空 stats') ||
+      e.contains('核心尚未启动') ||
+      e.contains('扩展未连接') ||
+      e.contains('扩展无响应');
+
   void _reportErrorOnce(String message) {
     if (!autoReport || message.isEmpty || message == _lastReportedError) return;
     _lastReportedError = message;
@@ -2229,7 +2237,9 @@ class AppState extends ChangeNotifier {
       if (s != null) {
         stats = s;
         _sampleSpeed(s);
-        if (s.err.isNotEmpty && !s.up) _reportErrorOnce(s.err);
+        if (s.err.isNotEmpty && !s.up && !_isTransientStatsError(s.err)) {
+          _reportErrorOnce(s.err);
+        }
       }
       if (_pollCount++ % 4 == 0) {
         try {
@@ -2246,7 +2256,11 @@ class AppState extends ChangeNotifier {
         } catch (_) {}
       }
       final active = await _ch.invokeMethod<bool>('vpnActive') ?? false;
-      if (running && s != null && s.err.isNotEmpty && !s.up) {
+      if (running &&
+          s != null &&
+          s.err.isNotEmpty &&
+          !s.up &&
+          !_isTransientStatsError(s.err)) {
         lastError = s.err;
         running = false;
         since = null;
@@ -2261,7 +2275,11 @@ class AppState extends ChangeNotifier {
         running = false;
         since = null;
         _stopTick();
-        if (s != null && s.err.isNotEmpty) lastError = s.err;
+        if (s != null &&
+            s.err.isNotEmpty &&
+            !_isTransientStatsError(s.err)) {
+          lastError = s.err;
+        }
         stats = null;
         liveFlows = const [];
         hostBytes = const [];
