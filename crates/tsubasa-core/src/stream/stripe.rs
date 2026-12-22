@@ -73,15 +73,21 @@ impl LossShare {
             }
             return;
         }
-        if self.seen > LOSS_RECENT {
-            let inv = 1.0 / LOSS_RECENT as f64;
-            let p = self.share.clamp(inv, 1.0 - inv); // a share of none or all has no error to speak of
-            let d = late - self.share;
-            if d * d > 9.0 * p * (1.0 - p) / LOSS_RECENT as f64 {
-                self.share = late;
-                self.seen = LOSS_RECENT;
-                self.settle = LOSS_RECENT;
-            }
+        if self.seen <= LOSS_RECENT {
+            return;
+        }
+        // How likely the long share makes this many lost, or a count
+        // further from it, of 64. A share of none or all would make any
+        // other count impossible: hold it a packet in the span from either.
+        let inv_span = 1.0 / LOSS_SPAN as f64;
+        let p = self.share.clamp(inv_span, 1.0 - inv_span);
+        let k = self.recent.count_ones() as usize;
+        if crate::stream::chance::too_few(LOSS_RECENT, k, p)
+            || crate::stream::chance::too_many(LOSS_RECENT, k, p)
+        {
+            self.share = late;
+            self.seen = LOSS_RECENT;
+            self.settle = LOSS_RECENT;
         }
     }
 

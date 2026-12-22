@@ -3,6 +3,7 @@
 
 pub mod bbr;
 pub mod bytequeue;
+pub mod chance;
 pub mod conn;
 pub mod fec;
 pub mod rangeset;

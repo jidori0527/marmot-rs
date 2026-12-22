@@ -142,6 +142,13 @@ pub struct Bbr {
     pub last_round: f64,
     pub prev_round: f64,
     pub loss_rounds: i32,
+    // What became of startup's rounds, and whether drain has emptied the
+    // queue startup put in the path: `after startup` in rate.go.
+    pub last_fate: PhaseFate,
+    pub top_fate: PhaseFate,
+    pub start_fate: PhaseFate,
+    pub top_open: bool,
+    pub drained: bool,
 }
 
 fn maxf(a: f64, b: f64) -> f64 {
@@ -212,6 +219,11 @@ impl Bbr {
             last_round: 0.0,
             prev_round: 0.0,
             loss_rounds: 0,
+            last_fate: PhaseFate::default(),
+            top_fate: PhaseFate::default(),
+            start_fate: PhaseFate::default(),
+            top_open: false,
+            drained: false,
         };
         b.enter_startup();
         b
@@ -233,9 +245,18 @@ impl Bbr {
             self.round += 1;
             self.next_round_at = delivered;
             self.check_full_pipe(rs);
-            self.check_startup_queue();
+            self.check_startup_queue(rs.app_limited);
             self.round_min_rtt = Duration::ZERO;
             let f = self.round_fate;
+            if self.mode == BbrMode::Startup {
+                self.top_fate = PhaseFate {
+                    delivered: self.last_fate.delivered + f.delivered,
+                    lost: self.last_fate.lost + f.lost,
+                };
+                self.last_fate = f;
+                self.start_fate.delivered += f.delivered;
+                self.start_fate.lost += f.lost;
+            }
             self.prev_round = self.last_round;
             self.last_round = 0.0;
             if let Some(at) = self.round_at {
@@ -244,7 +265,8 @@ impl Bbr {
                     self.last_round = f.delivered / d.as_secs_f64();
                 }
             }
-            if f.delivered + f.lost >= (LOSS_ROUND_PACKETS * self.mss) as f64 && f.lost > f.delivered
+            if f.delivered + f.lost >= (LOSS_ROUND_PACKETS * self.mss) as f64
+                && self.past_line(f)
             {
                 self.loss_rounds += 1;
             } else {
@@ -289,11 +311,25 @@ impl Bbr {
                     self.mode = BbrMode::Drain;
                     self.pacing_gain = 1.0 / BBR_HIGH_GAIN;
                     self.cwnd_gain = BBR_HIGH_GAIN;
+                    self.drained = false;
+                    // A start that ended with a queue building filled the path.
+                    // One that lost nothing has nothing to make up for; any
+                    // other may have ended on its path's line (againOnLine).
+                    self.top_open = self.fate_runs == 0
+                        && self.top_fate.lost > 0.0
+                        && self.inflated_round == 0
+                        && self.ceiling == 0.0
+                        && !self.hold;
                 }
             }
             BbrMode::Drain => {
-                if inflight <= self.bdp() as i64 {
-                    self.enter_probe_bw(now);
+                if (inflight as f64) <= (self.bdp() as f64) * self.loss_factor() {
+                    self.drained = true;
+                    if self.top_open {
+                        self.pacing_gain = PROBE_BW_GAINS[1];
+                    } else {
+                        self.enter_probe_bw(now);
+                    }
                 }
             }
             BbrMode::ProbeBw => self.advance_cycle(now, inflight),
@@ -329,10 +365,11 @@ impl Bbr {
         }
     }
 
-    fn check_startup_queue(&mut self) {
+    fn check_startup_queue(&mut self, app_limited: bool) {
         if self.mode != BbrMode::Startup
             || self.filled
             || self.hold
+            || app_limited
             || self.min_rtt == Duration::ZERO
             || self.round_min_rtt == Duration::ZERO
         {
@@ -354,11 +391,18 @@ impl Bbr {
     }
 
     pub fn phase(&self, app_limited: bool) -> u8 {
-        if app_limited {
+        if app_limited && self.mode != BbrMode::Startup && self.pacing_gain <= 1.0 {
             return 0;
         }
         match self.mode {
-            BbrMode::Drain => 0,
+            BbrMode::Drain => {
+                if self.drained {
+                    0 // what startup put in the queue is gone: what is lost now, the path lost
+                } else {
+                    PHASE_UNCOUNTED
+                }
+            }
+            BbrMode::Startup => PHASE_UNCOUNTED,
             BbrMode::ProbeBw => {
                 if self.pacing_gain < 1.0 {
                     0
@@ -368,14 +412,14 @@ impl Bbr {
                     1
                 }
             }
-            _ => PHASE_UNCOUNTED,
+            BbrMode::ProbeRtt => PHASE_UNCOUNTED,
         }
     }
 
     pub fn fate_of(&mut self, phase: u8, delivered: f64, lost: f64) {
         self.round_fate.lost += lost;
         self.round_fate.delivered += delivered;
-        if phase > 2 {
+        if phase > 1 {
             return;
         }
         self.fate[phase as usize].lost += lost;
@@ -385,8 +429,13 @@ impl Bbr {
 
     fn fold_fate(&mut self) {
         const MIN_BYTES: f64 = 64.0 * 1024.0;
+        let need = if self.fate_runs == 0 {
+            (LOSS_ROUND_PACKETS * self.mss) as f64
+        } else {
+            MIN_BYTES
+        };
         let d = self.fate[0];
-        if d.delivered + d.lost >= MIN_BYTES {
+        if d.delivered + d.lost >= need {
             let ld = d.lost / (d.delivered + d.lost);
             if self.fate_runs == 0 {
                 self.loss_down = ld;
@@ -395,6 +444,10 @@ impl Bbr {
             }
             self.fate_runs += 1;
             self.fate[0] = PhaseFate::default();
+            if self.top_open {
+                self.top_open = false;
+                self.again_on_line(d);
+            }
         }
         let u = self.fate[1];
         if u.delivered + u.lost >= MIN_BYTES {
@@ -547,6 +600,71 @@ impl Bbr {
             self.bw.reset(r, hi);
         }
         self.filled = true;
+    }
+
+    /// Whether a round lost more than the path's line accounts for: more than
+    /// chance makes, at one in two thousand, of the share lost below the
+    /// rate where that has been measured (`pastLine` in rate.go).
+    fn past_line(&self, f: PhaseFate) -> bool {
+        if self.fate_runs == 0 || self.congested || self.mss == 0 {
+            return f.lost > f.delivered;
+        }
+        let n = ((f.delivered + f.lost) / self.mss as f64 + 0.5) as usize;
+        let k = (f.lost / self.mss as f64 + 0.5) as usize;
+        let edge = 1.0 / (n as f64 + 2.0);
+        let q = self.loss_down.clamp(edge, 1.0 - edge);
+        super::chance::too_many(n, k, q)
+    }
+
+    /// Holds the estimate at v, the rate a path with a limiter passes.
+    pub fn set_knee(&mut self, v: f64) {
+        self.knee = v;
+        let r = self.round;
+        self.bw.reset(r, v);
+        self.knee_step = 1.0 / 32.0;
+        self.knee_clean = 0;
+        self.fruitless = 0;
+        self.sum = [PhaseFate::default(); 3];
+        self.sum_cruise = 0.0;
+        self.since = self.cycles + 1;
+    }
+
+    /// Says what stopped the start that has just ended: a path's line (a
+    /// limiter's curve, or a queue that filled) or a path that loses at
+    /// random. `againOnLine` in rate.go.
+    fn again_on_line(&mut self, d: PhaseFate) {
+        if self.mode != BbrMode::Drain || self.mss == 0 {
+            return;
+        }
+        let count = |f: PhaseFate| -> (usize, usize) {
+            (
+                ((f.delivered + f.lost) / self.mss as f64 + 0.5) as usize,
+                (f.lost / self.mss as f64 + 0.5) as usize,
+            )
+        };
+        let (n, lost) = count(d);
+        let (tn, tk) = count(self.top_fate);
+        let (en, ek) = count(PhaseFate {
+            delivered: self.start_fate.delivered - self.top_fate.delivered,
+            lost: self.start_fate.lost - self.top_fate.lost,
+        });
+        let line = super::chance::more_than(tn, tk, n, lost) < super::chance::LOSS_ALARM
+            || super::chance::more_than(tn, tk, en, ek) < super::chance::LOSS_ALARM;
+        if line {
+            if let Some(v) = (self.bw.get() > 0.0).then(|| self.bw.get()) {
+                if self.bdp_gain(PROBE_BW_GAINS[1]) >= (KNEE_PACKETS as usize) * self.mss {
+                    self.set_knee(v);
+                }
+            }
+        } else if lost > 0 {
+            self.loss_down = (tk + ek + lost) as f64 / (tn + en + n) as f64;
+            self.filled = false;
+            self.full_bw = 0.0;
+            self.full_bw_rounds = 0;
+            self.loss_rounds = 0;
+            self.inflated_round = 0;
+            self.enter_startup();
+        }
     }
 
     pub fn loss_factor(&self) -> f64 {
