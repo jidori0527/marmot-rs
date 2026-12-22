@@ -264,9 +264,19 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     }
   }
 
+  private func fallbackText(_ method: String) -> String {
+    if method == "stats" { return SharedStore.read("stats.json") }
+    if method == "logs" {
+      let trace = SharedStore.read("tunnel.log")
+      let core = SharedStore.read("core.log")
+      return [trace, core].filter { !$0.isEmpty }.joined(separator: "\n-- core --\n")
+    }
+    return ""
+  }
+
   private func send(_ method: String, _ result: @escaping FlutterResult) {
     guard let session = manager?.connection as? NETunnelProviderSession else {
-      let fallback = method == "stats" ? SharedStore.read("stats.json") : (method == "logs" ? SharedStore.read("tunnel.log") : "")
+      let fallback = fallbackText(method)
       if method == "stats" {
         result(fallback.isEmpty ? "{\"up\":false,\"err\":\"扩展未连接（\(statusText)）\"}" : fallback)
       } else if method == "logs" {
@@ -279,10 +289,7 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     do {
       try session.sendProviderMessage(method.data(using: .utf8)!) { data in
         var text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        if text.isEmpty {
-          text = method == "stats" ? SharedStore.read("stats.json") :
-                 (method == "logs" ? SharedStore.read("tunnel.log") : "")
-        }
+        if text.isEmpty { text = fallbackText(method) }
         DispatchQueue.main.async {
           if method == "stats" {
             result(text.isEmpty ? "{\"up\":false,\"err\":\"扩展返回空 stats（\(self.statusText)）\"}" : text)
@@ -294,7 +301,7 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
         }
       }
     } catch {
-      let fallback = method == "stats" ? SharedStore.read("stats.json") : (method == "logs" ? SharedStore.read("tunnel.log") : "")
+      let fallback = fallbackText(method)
       if method == "stats" {
         result(fallback.isEmpty ? "{\"up\":false,\"err\":\"扩展无响应（\(statusText)）\"}" : fallback)
       } else if method == "logs" {

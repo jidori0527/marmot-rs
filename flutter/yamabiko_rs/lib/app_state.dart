@@ -1441,11 +1441,13 @@ class AppState extends ChangeNotifier {
         var up = false;
         var lastDiagRaw = '';
         var lastDiagStatus = '';
+        var connectedPolls = 0;
         for (var i = 0; i < 120; i++) {
           await Future.delayed(const Duration(milliseconds: 200));
           var vs = '';
           try {
             vs = await _ch.invokeMethod<String>('vpnStatus') ?? '';
+            if (vs == 'connected') { connectedPolls++; } else if (vs.isNotEmpty) { connectedPolls = 0; }
             if (vs != lastDiagStatus) {
               lastDiagStatus = vs;
               _diag('vpnStatus=$vs');
@@ -1474,6 +1476,13 @@ class AppState extends ChangeNotifier {
                 lastError = st.err;
               }
               if (vs == 'disconnected' || vs == 'invalid') break;
+              // On iOS the provider can be connected while provider messages
+              // (sendProviderMessage) return empty in re-signed builds. Keep
+              // the working tunnel instead of stopping it on a stats timeout.
+              if (Platform.isIOS && vs == 'connected' && connectedPolls >= 15) {
+                up = true;
+                break;
+              }
             }
           } catch (_) {}
         }
@@ -1979,11 +1988,13 @@ class AppState extends ChangeNotifier {
         var up = false;
         var lastDiagRaw = '';
         var lastDiagStatus = '';
+        var connectedPolls = 0;
         for (var i = 0; i < 120; i++) {
           await Future.delayed(const Duration(milliseconds: 200));
           var vs = '';
           try {
             vs = await _ch.invokeMethod<String>('vpnStatus') ?? '';
+            if (vs == 'connected') { connectedPolls++; } else if (vs.isNotEmpty) { connectedPolls = 0; }
             if (vs != lastDiagStatus) {
               lastDiagStatus = vs;
               _diag('vpnStatus=$vs');
@@ -2012,6 +2023,13 @@ class AppState extends ChangeNotifier {
                 lastError = st.err;
               }
               if (vs == 'disconnected' || vs == 'invalid') break;
+              // On iOS the provider can be connected while provider messages
+              // (sendProviderMessage) return empty in re-signed builds. Keep
+              // the working tunnel instead of stopping it on a stats timeout.
+              if (Platform.isIOS && vs == 'connected' && connectedPolls >= 15) {
+                up = true;
+                break;
+              }
             }
           } catch (_) {}
         }

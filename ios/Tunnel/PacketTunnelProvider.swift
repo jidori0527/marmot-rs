@@ -8,6 +8,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   private var relay: LocalTlsRelay?
   private var outTimer: DispatchSourceTimer?
   private var watchTimer: DispatchSourceTimer?
+  private var statsTimer: DispatchSourceTimer?
   private let outQueue = DispatchQueue(label: "marmot.out")
   private let readQueue = DispatchQueue(label: "marmot.in")
   private var trace: [String] = []
@@ -24,6 +25,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   override init() {
     super.init()
     note("provider init")
+    note("shared group=\(SharedStore.groupID ?? "none")")
   }
 
   override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
@@ -43,7 +45,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     // background queue. This matches the working Packet Tunnel lifecycle:
     // setTunnelNetworkSettings() is called directly in startTunnel and the
     // engine is started from its completion handler.
-    self.applySettings { [weak self] error in
+    self.applySettings(server: server) { [weak self] error in
       guard let self else { return }
       if let error {
         self.note("applySettings failed: \(error.localizedDescription)")
@@ -83,18 +85,30 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         self.reading = true
         self.readLoop()
         self.startOutLoop()
+        self.startStatsWriter()
         self.watchCore()
         completionHandler(nil)
       }
     }
   }
 
-  private func applySettings(done: @escaping (Error?) -> Void) {
+  private func applySettings(server: String, done: @escaping (Error?) -> Void) {
     note("applying tunnel settings")
-    let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: "10.9.0.1")
+    let host = server.split(separator: ":").first.map(String.init) ?? server
+    let parts = host.split(separator: ".")
+    let isIPv4 = parts.count == 4 && parts.allSatisfy { Int($0) != nil }
+    let settings = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: isIPv4 ? host : "10.9.0.1")
     let v4 = NEIPv4Settings(addresses: ["10.9.0.2"], subnetMasks: ["255.255.255.0"])
     v4.includedRoutes = [NEIPv4Route.default()]
+    if isIPv4 {
+      // The server must stay outside the tunnel, like every working VPN
+      // extension; otherwise its own UDP traffic can be routed back in.
+      v4.excludedRoutes = [NEIPv4Route(destinationAddress: host, subnetMask: "255.255.255.255")]
+    }
     settings.ipv4Settings = v4
+    let v6 = NEIPv6Settings(addresses: ["fd09::2"], networkPrefixLengths: [NSNumber(value: 64)])
+    v6.includedRoutes = [NEIPv6Route.default()]
+    settings.ipv6Settings = v6
     let dns = NEDNSSettings(servers: ["1.1.1.1"])
     dns.matchDomains = [""]
     settings.dnsSettings = dns
@@ -140,6 +154,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     outTimer = timer
   }
 
+  /// Write stats into the App Group every second. `sendProviderMessage` can
+  /// silently fail in re-signed builds; the app's file fallback then still
+  /// sees live stats instead of treating the tunnel as dead.
+  private func startStatsWriter() {
+    statsTimer?.cancel()
+    let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+    timer.schedule(deadline: .now(), repeating: .seconds(1))
+    timer.setEventHandler { [weak self] in
+      guard let self, self.reading else { return }
+      let s = String(cString: ym_stats())
+      let out = s.isEmpty
+        ? "{\"up\":false,\"err\":\"核心尚未启动（\(self.traceSummary())）\"}" : s
+      SharedStore.write("stats.json", out)
+      let core = String(cString: ym_logs())
+      if !core.isEmpty { SharedStore.write("core.log", core) }
+    }
+    timer.resume()
+    statsTimer = timer
+  }
+
   /// A core that ended by itself takes the VPN down with it, with its error.
   /// Upstream's iOS extension does the same (watchCore/cancelTunnelWithError).
   private func watchCore() {
@@ -169,6 +203,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     reading = false
     outTimer?.cancel(); outTimer = nil
     watchTimer?.cancel(); watchTimer = nil
+    statsTimer?.cancel(); statsTimer = nil
     ym_stop()
     relay?.stop(); relay = nil
     completionHandler()
