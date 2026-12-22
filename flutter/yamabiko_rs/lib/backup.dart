@@ -79,7 +79,7 @@ class ConfigBackup {
               name: 'yamabiko-backup.json',
             ),
           ],
-          subject: 'Yamabiko 配置备份',
+          subject: 'Marmot Rust 配置备份',
         ),
       );
       return true;

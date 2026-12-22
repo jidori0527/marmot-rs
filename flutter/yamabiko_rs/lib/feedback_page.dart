@@ -1,5 +1,5 @@
-// Yamabiko Rust — 问题反馈. The message is POSTed to the maintainer's
-// Telegram through a Cloudflare Worker; no token is embedded in the app.
+// Marmot Rust — 问题反馈. Sent to the Cloudflare Worker feedback sink;
+// no token is embedded in the app.
 import 'package:flutter/material.dart';
 
 import 'app_state.dart';
@@ -45,6 +45,12 @@ class _FeedbackPageState extends State<FeedbackPage> {
       message: text,
       logs: logs,
       meta: s.reportMeta,
+      extra: {
+        'source': 'feedback-page',
+        'include_logs': _includeLogs,
+        'running': s.running,
+        'node_count': s.nodes.length,
+      },
     );
     if (!mounted) return;
     setState(() => _sending = false);
@@ -114,7 +120,7 @@ class _FeedbackPageState extends State<FeedbackPage> {
           ),
           const SizedBox(height: 12),
           Text(
-            '反馈会直接发到开发者的 Telegram；不会上传节点密码。',
+            '反馈会发送到诊断后台；不会上传节点密码。',
             style: TextStyle(
               fontSize: 11,
               color: YamabikoColors.muted(context),

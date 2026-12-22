@@ -1,7 +1,9 @@
 // In-app feedback and error reports. The endpoint is a Cloudflare Worker
-// that forwards to the maintainer's Telegram; the token never ships in the APK.
+// that stores each report in D1 for later triage; no token ships in the app.
 import 'dart:convert';
 import 'dart:io';
+
+import 'theme.dart';
 
 const String kFeedbackEndpoint =
     'https://feedback.1122275.xyz/feedback';
@@ -12,8 +14,19 @@ Future<bool> sendFeedback({
   required String message,
   String logs = '',
   String meta = '',
+  Map<String, dynamic> extra = const {},
 }) async {
-  final platformKind = '$kind-${Platform.isIOS ? 'ios' : 'android'}';
+  final platform = Platform.isIOS ? 'ios' : 'android';
+  final platformKind = '$kind-$platform';
+  final context = <String, dynamic>{
+    'app': 'Marmot Rust',
+    'version': kAppVersion,
+    'platform': platform,
+    'os': Platform.operatingSystemVersion,
+    'locale': Platform.localeName,
+    'at': DateTime.now().toUtc().toIso8601String(),
+    ...extra,
+  };
   final client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 8)
     ..idleTimeout = const Duration(seconds: 2);
@@ -28,6 +41,9 @@ Future<bool> sendFeedback({
         'message': message,
         'logs': logs,
         'meta': meta,
+        'platform': platform,
+        'version': kAppVersion,
+        'context': context,
       }),
     );
     final res = await req.close().timeout(const Duration(seconds: 12));

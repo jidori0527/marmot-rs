@@ -783,6 +783,25 @@ class AppState extends ChangeNotifier {
         message: message,
         logs: logs,
         meta: reportMeta,
+        extra: {
+          'source': 'auto-report',
+          'report_kind': kind,
+          'running': running,
+          'busy': busy,
+          'connecting': connecting,
+          'last_error': lastError,
+          'auto_report': autoReport,
+          'auto_profile': autoProfile,
+          'active_node_id': activeNodeId,
+          'node_count': nodes.length,
+          'paths_requested': activeNode?.paths,
+          'paths_effective': activeNode == null ? null : effectivePaths(activeNode!),
+          'transport': activeNode?.transport,
+          'route_domestic': domestic,
+          'ipv6_mode': ipv6Mode,
+          'per_app_mode': perAppMode,
+          'per_app_count': perApp.length,
+        },
       );
     } catch (_) {}
   }

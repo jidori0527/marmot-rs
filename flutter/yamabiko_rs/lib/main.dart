@@ -46,7 +46,12 @@ Future<void> main() async {
   void reportAuto(String kind, String message) {
     if (!AppState.instance.autoReport) return;
     unawaited(
-      sendFeedback(kind: kind, message: message, meta: 'Marmot $kAppVersion'),
+      sendFeedback(
+          kind: kind,
+          message: message,
+          meta: 'Marmot Rust $kAppVersion',
+          extra: {'source': 'flutter-error'},
+        ),
     );
   }
 
@@ -133,7 +138,7 @@ class _YamabikoAppState extends State<YamabikoApp> with WidgetsBindingObserver {
       _ => ThemeMode.system,
     };
     return MaterialApp(
-      title: 'Yamabiko',
+      title: 'Marmot Rust',
       debugShowCheckedModeBanner: false,
       theme: light,
       darkTheme: dark,

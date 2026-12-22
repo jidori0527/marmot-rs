@@ -207,11 +207,20 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   private func upload(_ message: String, extra: String = "") {
     let body = traceText() + (extra.isEmpty ? "" : "\n-- core --\n" + extra)
     let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
     let payload: [String: Any] = [
       "kind": "ios-tunnel",
       "message": message,
       "logs": String(body.suffix(6000)),
       "meta": "Marmot Rust \(ver) · iOS · tunnel",
+      "platform": "ios",
+      "version": ver,
+      "context": [
+        "app": "Marmot Rust",
+        "build": build,
+        "component": "PacketTunnelProvider",
+        "trace_last": traceSummary(),
+      ],
     ]
     guard let url = URL(string: "https://feedback.1122275.xyz/feedback"),
           let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
