@@ -58,7 +58,7 @@ object RustTunnel {
     external fun nativeLogs(): String?
 
     /** One HTTP/1.1 GET over the tunnel's stream layer (speed test); blocks. */
-    external fun nativeFetch(addr: String, request: String, maxBytes: Int, timeoutMs: Long): String?
+    external fun nativeFetch(addr: String, request: String, maxBytes: Int, timeoutMs: Long, tlsHost: String): String?
 
     /** The embedded China CIDR set: {"date":"...","count":N}. */
     external fun nativeChnrouteInfo(): String?

@@ -1327,10 +1327,15 @@ mod jni_api {
         request: JString,
         max_bytes: jint,
         timeout_ms: jlong,
+        tls_host: JString,
     ) -> jni::sys::jstring {
         let addr: String = env.get_string(&addr).map(|s| s.into()).unwrap_or_default();
         let request: String = env
             .get_string(&request)
+            .map(|s| s.into())
+            .unwrap_or_default();
+        let tls_host: String = env
+            .get_string(&tls_host)
             .map(|s| s.into())
             .unwrap_or_default();
         if !S_UP.load(Ordering::Relaxed) {
@@ -1341,7 +1346,13 @@ mod jni_api {
         }
         let mb = if max_bytes <= 0 { 1 << 20 } else { max_bytes as usize };
         let to = if timeout_ms <= 0 { 30_000 } else { timeout_ms as u64 };
-        let job = Arc::new(fetch::FetchJob::new(addr, request.into_bytes(), mb, to));
+        let job = Arc::new(fetch::FetchJob::new(
+            addr,
+            request.into_bytes(),
+            mb,
+            to,
+            if tls_host.is_empty() { None } else { Some(tls_host) },
+        ));
         fetch::submit(job.clone());
         let json = job.wait(to + 4_000);
         to_jstring(&mut env, &json)

@@ -10,9 +10,12 @@
 //! → read headers/body → stop at Content-Length/the cap) and delivers one
 //! JSON string back to the waiting JNI thread.
 
+use std::io::{Read, Write};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, ClientConnection, RootCertStore};
 use tsubasa_core::stream::Conn;
 
 /// Requests waiting for the tunnel loop to pick them up.
@@ -24,17 +27,25 @@ pub struct FetchJob {
     pub request: Vec<u8>,
     pub max_bytes: usize,
     pub timeout_ms: u64,
+    pub tls_host: Option<String>,
     out: Mutex<Option<String>>,
     cv: Condvar,
 }
 
 impl FetchJob {
-    pub fn new(addr: String, request: Vec<u8>, max_bytes: usize, timeout_ms: u64) -> FetchJob {
+    pub fn new(
+        addr: String,
+        request: Vec<u8>,
+        max_bytes: usize,
+        timeout_ms: u64,
+        tls_host: Option<String>,
+    ) -> FetchJob {
         FetchJob {
             addr,
             request,
             max_bytes,
             timeout_ms,
+            tls_host,
             out: Mutex::new(None),
             cv: Condvar::new(),
         }
@@ -130,6 +141,10 @@ pub struct FetchDrive {
     ttfb_ms: u64,
     body_bytes: u64,
     err: String,
+    tls: Option<ClientConnection>,
+    tls_out: Vec<u8>,
+    tls_sent: usize,
+    tls_init: bool,
 }
 
 impl FetchDrive {
@@ -146,6 +161,10 @@ impl FetchDrive {
             ttfb_ms: 0,
             body_bytes: 0,
             err: String::new(),
+            tls: None,
+            tls_out: Vec::new(),
+            tls_sent: 0,
+            tls_init: false,
         }
     }
 
@@ -159,19 +178,10 @@ impl FetchDrive {
             }
             return None;
         }
-        // Request -> stream. No half-close here: a FIN right behind the open
-        // makes the far end reject the stream (a request still goes out fine).
-        while self.sent < self.job.request.len() && self.err.is_empty() {
-            let req = &self.job.request;
-            let n = conn.write(self.stream, &req[self.sent..], false);
-            if n == 0 {
-                break;
-            }
-            self.sent += n;
-        }
-        // Stream -> response.
-        while let Some(d) = conn.read(self.stream) {
-            self.feed(&d, now);
+        if self.job.tls_host.is_some() {
+            self.drive_tls(conn, now);
+        } else {
+            self.drive_plain(conn, now);
         }
         if self.head_done && self.err.is_empty() {
             if self.status != 200 {
@@ -203,6 +213,116 @@ impl FetchDrive {
             return Some(self.finish(conn, now, Some("tunnel closed")));
         }
         None
+    }
+
+    fn drive_plain(&mut self, conn: &mut Conn, now: Instant) {
+        // Request -> stream. No half-close here: a FIN right behind the open
+        // makes the far end reject the stream (a request still goes out fine).
+        while self.sent < self.job.request.len() && self.err.is_empty() {
+            let req = &self.job.request;
+            let n = conn.write(self.stream, &req[self.sent..], false);
+            if n == 0 {
+                break;
+            }
+            self.sent += n;
+        }
+        // Stream -> response.
+        while let Some(d) = conn.read(self.stream) {
+            self.feed(&d, now);
+        }
+    }
+
+    fn tls_config() -> ClientConfig {
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth()
+    }
+
+    fn drive_tls(&mut self, conn: &mut Conn, now: Instant) {
+        if !self.tls_init {
+            self.tls_init = true;
+            let host = self
+                .job
+                .tls_host
+                .as_deref()
+                .unwrap_or("")
+                .to_string();
+            match ServerName::try_from(host) {
+                Ok(name) => match ClientConnection::new(Arc::new(Self::tls_config()), name) {
+                    Ok(t) => self.tls = Some(t),
+                    Err(e) => self.err = format!("tls: {e}"),
+                },
+                Err(e) => self.err = format!("tls name: {e}"),
+            }
+        }
+        let Some(mut tls) = self.tls.take() else {
+            return;
+        };
+        // Encrypted bytes from the tunnel -> rustls.
+        while let Some(d) = conn.read(self.stream) {
+            let mut rd: &[u8] = &d;
+            while !rd.is_empty() {
+                match tls.read_tls(&mut rd) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(e) => {
+                        self.err = format!("tls read: {e}");
+                        break;
+                    }
+                }
+            }
+            if let Err(e) = tls.process_new_packets() {
+                self.err = format!("tls: {e}");
+                break;
+            }
+        }
+        // Handshake done -> write the request into the TLS stream.
+        if self.err.is_empty() && !tls.is_handshaking() && self.sent < self.job.request.len() {
+            let req = &self.job.request;
+            match tls.writer().write(&req[self.sent..]) {
+                Ok(n) => self.sent += n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => self.err = format!("tls write: {e}"),
+            }
+        }
+        // Plaintext response -> the HTTP parser.
+        if self.err.is_empty() {
+            let mut buf = [0u8; 16 * 1024];
+            loop {
+                match tls.reader().read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => self.feed(&buf[..n], now),
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(e) => {
+                        self.err = format!("tls read: {e}");
+                        break;
+                    }
+                }
+            }
+        }
+        // Any TLS output (handshake, request, alerts) -> tunnel.
+        while tls.wants_write() {
+            let mut out = Vec::new();
+            if let Err(e) = tls.write_tls(&mut out) {
+                self.err = format!("tls flush: {e}");
+                break;
+            }
+            self.tls_out.extend_from_slice(&out);
+        }
+        while self.tls_sent < self.tls_out.len() {
+            let n = conn.write(self.stream, &self.tls_out[self.tls_sent..], false);
+            if n == 0 {
+                break;
+            }
+            self.tls_sent += n;
+        }
+        if self.tls_sent >= self.tls_out.len() {
+            self.tls_out.clear();
+            self.tls_sent = 0;
+        }
+        self.tls = Some(tls);
     }
 
     fn feed(&mut self, d: &[u8], now: Instant) {

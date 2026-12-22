@@ -28,6 +28,8 @@ pub enum QuicError {
     BadFrame,
     #[error("mimic: bad parameters")]
     Bad,
+    #[error("mimic: wire protocol mismatch (node {peer_min}-{peer_max}, client {min}-{max})")]
+    Version { peer_min: u8, peer_max: u8, min: u8, max: u8 },
 }
 
 pub struct InitialKeys {

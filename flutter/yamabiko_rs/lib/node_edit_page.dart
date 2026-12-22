@@ -37,7 +37,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
 
   // 高级网络选项 — same shape as the trial's node form: 握手伪装 · 伪装协议 ·
   // 传输策略 · 多路径并发 · 端口跳跃 · TLS 域名 (SNI) · 内网地址.
-  String _look = ''; // '' 关 | 'quic' (Chrome 握手)
+  String _look = 'quic'; // '' 关 | 'quic' (Chrome 握手；当前核心只支持 QUIC look)
   String _obfs = 'quic'; // quic | tls | none (only when look is off)
   String _transport = 'auto'; // auto | udp | tcp
   int _paths = 4;

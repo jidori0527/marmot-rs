@@ -9,8 +9,43 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
+
+/// Direct flows are rare (rules send only selected destinations outside the
+/// tunnel), but each still needs blocking reader/writer threads. Keep a hard
+/// ceiling so a rule matching many destinations cannot spawn hundreds.
+const MAX_DIRECT_FLOWS: usize = 32;
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+
+struct Slot;
+
+impl Slot {
+    fn acquire() -> Option<Slot> {
+        let mut n = ACTIVE.load(Ordering::Relaxed);
+        loop {
+            if n >= MAX_DIRECT_FLOWS {
+                return None;
+            }
+            match ACTIVE.compare_exchange_weak(n, n + 1, Ordering::AcqRel, Ordering::Relaxed) {
+                Ok(_) => return Some(Slot),
+                Err(cur) => n = cur,
+            }
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        ACTIVE.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Number of direct flows currently holding a thread pair.
+pub fn active() -> usize {
+    ACTIVE.load(Ordering::Relaxed)
+}
 
 pub struct Direct {
     /// App bytes → the socket's writer thread (None once the app's FIN is in).
@@ -31,8 +66,14 @@ fn resolve(target: &str) -> Option<SocketAddr> {
 pub fn dial(target: &str) -> Direct {
     let (to_net, from_app) = channel::<Vec<u8>>();
     let (to_app, from_net) = channel::<Vec<u8>>();
+    let Some(slot) = Slot::acquire() else {
+        drop(to_net);
+        drop(to_app);
+        return Direct { to_net: None, from_net };
+    };
     let t = target.to_string();
     std::thread::spawn(move || {
+        let _slot = slot;
         let Some(addr) = resolve(&t) else {
             return;
         };

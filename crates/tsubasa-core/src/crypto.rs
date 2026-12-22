@@ -75,6 +75,8 @@ pub enum Error {
     NumbersExhausted,
     #[error("the session takes no upgrade")]
     NoUpgrade,
+    #[error("wire protocol mismatch: node speaks {peer_min}-{peer_max}, client speaks {min}-{max}")]
+    Version { peer_min: u8, peer_max: u8, min: u8, max: u8 },
 }
 
 /// Argon2id (RFC 9106 second recommended option), salt "tsubasa-psk-v1\0\0".
@@ -611,10 +613,20 @@ impl Initiator {
         let sid = u32::from_be_bytes(pt[8..12].try_into().unwrap());
         let (versions, peer_caps) = parse_fields(&pt[12..])?;
         if sid == 0 {
-            return Err(Error::Malformed); // no common version; versions carry the peer's range
+            if versions.len() == 2 {
+                return Err(Error::Version {
+                    peer_min: versions[0], peer_max: versions[1],
+                    min: self.min, max: self.max,
+                });
+            }
+            return Err(Error::Malformed);
         }
         if versions.len() != 1 || versions[0] < self.min || versions[0] > self.max {
-            return Err(Error::Malformed);
+            return Err(Error::Version {
+                peer_min: versions.first().copied().unwrap_or(0),
+                peer_max: versions.last().copied().unwrap_or(0),
+                min: self.min, max: self.max,
+            });
         }
         let peer = PublicKey::from(*array32(eph_s)?);
         let shared = self.secret.diffie_hellman(&peer);
@@ -775,6 +787,35 @@ mod tests {
 
         // replay refused
         assert_eq!(client.open(&back), Err(Error::Replay));
+    }
+
+    #[test]
+    fn version_mismatch_names_the_ranges() {
+        let psk = derive_psk(b"test-password");
+        let init = Initiator::new(psk);
+        let hello = init.hello();
+        let eph_c = &hello[4..36];
+        let secret = StaticSecret::random_from_rng(OsRng);
+        let eph_s = PublicKey::from(&secret).to_bytes();
+        let mut bind = Vec::new();
+        bind.extend_from_slice(eph_c);
+        bind.extend_from_slice(&eph_s);
+        let key = handshake_key(&psk, &bind);
+        let aead = gcm(&key);
+        let mut nonce = [0u8; NONCE_SIZE];
+        OsRng.fill_bytes(&mut nonce);
+        let mut pts = vec![0u8; 12 + 14];
+        pts[..8].copy_from_slice(&(now_unix() as u64).to_be_bytes());
+        pts[8..12].fill(0); // sid 0: no common version, versions carry the peer's range
+        put_fields(&mut pts[12..], &[1, 1], 0);
+        let mut resp = Vec::new();
+        resp.extend_from_slice(&eph_s);
+        resp.extend_from_slice(&nonce);
+        resp.extend_from_slice(&seal_gcm(&aead, &nonce, &pts, &eph_s));
+        match init.finish(&resp) {
+            Err(e) => assert_eq!(e, Error::Version { peer_min: 1, peer_max: 1, min: 2, max: 2 }),
+            Ok(_) => panic!("a version-less reply must not open a session"),
+        }
     }
 
     #[test]

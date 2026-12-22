@@ -41,6 +41,39 @@ class _SettingsPageState extends State<SettingsPage> {
 
   void _toast(String message) => showCapsuleToast(context, message);
 
+  Future<void> _editSpeedTestUrl() async {
+    final c = TextEditingController(text: AppState.instance.speedTestUrl);
+    final value = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('测速链接'),
+        content: TextField(
+          controller: c,
+          keyboardType: TextInputType.url,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'https://example.com/file.bin',
+            helperText: '经隧道下载的 HTTP(S) 地址，建议 10 MB 左右',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, c.text),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    c.dispose();
+    if (value == null) return;
+    final err = await AppState.instance.setSpeedTestUrl(value);
+    if (mounted && err.isNotEmpty) _toast(err);
+  }
+
   Future<void> _exportBackup() async {
     if (_backupBusy) return;
     setState(() => _backupBusy = true);
@@ -271,6 +304,18 @@ class _SettingsPageState extends State<SettingsPage> {
                             activeTrackColor: YamabikoColors.green,
                             onChanged: AppState.instance.setAutoProfile,
                           ),
+                        ),
+                      ),
+                    ),
+                    AppCard(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: _Entry(
+                          icon: Icons.link_outlined,
+                          title: '测速链接',
+                          subtitle: AppState.instance.speedTestUrl,
+                          onTap: _editSpeedTestUrl,
                         ),
                       ),
                     ),

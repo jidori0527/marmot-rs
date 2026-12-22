@@ -141,6 +141,16 @@ class NodeConfig {
     return '${base.substring(0, i)}:$port';
   }
 
+  /// 端口跳跃：节点把连到 hop 区间任意 UDP 端口的包 redirect 到主监听
+  /// 端口。从区间里随机挑一个，避免主端口被单点封锁/限速（每次重连都换）。
+  String get dialServer {
+    final r = hopRange;
+    if (r == null) return server;
+    final lo = r.$1;
+    final hi = r.$2;
+    return serverAt(lo + _rng.nextInt(hi - lo + 1));
+  }
+
   static String _normTransport(String? raw) {
     final s = (raw ?? '').toLowerCase().trim();
     return s == 'udp' || s == 'tcp' ? s : 'auto';
@@ -854,6 +864,8 @@ class AppState extends ChangeNotifier {
     palette = sp.getString('palette') ?? 'nozomi';
     autoProfile = sp.getBool('auto_profile') ?? false;
     autoReport = sp.getBool('auto_report') ?? true;
+    speedTestUrl = sp.getString('speed_test_url') ?? defaultSpeedTestUrl;
+    if (speedTestUrl.trim().isEmpty) speedTestUrl = defaultSpeedTestUrl;
     await _loadDeviceProfile();
     split = sp.getString('split') == 'global'
         ? SplitMode.global
@@ -1399,7 +1411,7 @@ class AppState extends ChangeNotifier {
     if (busy || !isConnected) return;
     final node = activeNode;
     if (node == null || node.server.isEmpty || node.password.isEmpty) return;
-    final baseServer = NodeConfig.normalizeServer(node.server);
+    final baseServer = NodeConfig.normalizeServer(node.dialServer);
     if (baseServer == null) return;
     busy = true;
     connecting = true;
@@ -1615,9 +1627,26 @@ class AppState extends ChangeNotifier {
   int speedTtfbMs = 0;
   bool speedTesting = false;
   String speedError = '';
+  static const String defaultSpeedTestUrl =
+      'http://speed.cloudflare.com/__down?bytes=10485760';
+  String speedTestUrl = defaultSpeedTestUrl;
 
   /// 节点测速: the app's own sockets are outside the VPN, so the core fetches
   /// speed.cloudflare.com/__down (10 MiB) over a stream and reports the rate.
+  Future<String> setSpeedTestUrl(String v) async {
+    final url = v.trim();
+    final uri = Uri.tryParse(url);
+    final ok = uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+    if (!ok) return '测速链接需要以 http:// 或 https:// 开头，并包含主机名';
+    speedTestUrl = url;
+    notifyListeners();
+    final sp = await SharedPreferences.getInstance();
+    await sp.setString('speed_test_url', url);
+    return '';
+  }
+
   Future<void> runSpeedTest() async {
     if (speedTesting) return;
     speedTesting = true;
@@ -1627,35 +1656,50 @@ class AppState extends ChangeNotifier {
       if (!isConnected) {
         speedError = '未连接';
       } else {
-        const host = 'speed.cloudflare.com';
-        String? ip;
-        try {
-          final addrs = await InternetAddress.lookup(host)
-              .timeout(const Duration(seconds: 6));
-          for (final a in addrs) {
-            if (a.type == InternetAddressType.IPv4) {
-              ip = a.address;
-              break;
-            }
-          }
-        } catch (_) {}
-        if (ip == null) {
-          speedError = '测速失败：域名解析失败';
+        final uri = Uri.tryParse(speedTestUrl.trim());
+        if (uri == null ||
+            (uri.scheme != 'http' && uri.scheme != 'https') ||
+            uri.host.isEmpty) {
+          speedError = '测速失败：测速链接无效';
         } else {
-          const bytes = 10 * 1024 * 1024;
-          final req =
-              'GET /__down?bytes=$bytes HTTP/1.1\r\n'
-              'Host: $host\r\n'
-              'User-Agent: yamabiko-rust\r\n'
-              'Accept: */*\r\n'
-              'Connection: close\r\n'
-              '\r\n';
-          final raw = await _ch.invokeMethod<String>('fetch', {
-            'addr': '$ip:80',
-            'request': req,
-            'maxBytes': bytes + 65536,
-            'timeoutMs': 30000,
-          });
+          final tls = uri.scheme == 'https';
+          final host = uri.host;
+          final port = uri.hasPort ? uri.port : (tls ? 443 : 80);
+          String? ip;
+          try {
+            final addrs = await InternetAddress.lookup(host)
+                .timeout(const Duration(seconds: 6));
+            for (final a in addrs) {
+              if (a.type == InternetAddressType.IPv4) {
+                ip = a.address;
+                break;
+              }
+            }
+          } catch (_) {}
+          if (ip == null) {
+            speedError = '测速失败：域名解析失败';
+          } else {
+            const bytes = 10 * 1024 * 1024;
+            var path = uri.path.isEmpty ? '/' : uri.path;
+            if (uri.hasQuery) path = '$path?${uri.query}';
+            final hostHeader = (uri.hasPort &&
+                    !((tls && port == 443) || (!tls && port == 80)))
+                ? '$host:$port'
+                : host;
+            final req =
+                'GET $path HTTP/1.1\r\n'
+                'Host: $hostHeader\r\n'
+                'User-Agent: yamabiko-rust\r\n'
+                'Accept: */*\r\n'
+                'Connection: close\r\n'
+                '\r\n';
+            final raw = await _ch.invokeMethod<String>('fetch', {
+              'addr': '$ip:$port',
+              'request': req,
+              'maxBytes': bytes + 65536,
+              'timeoutMs': 30000,
+              'tlsHost': tls ? host : '',
+            });
           final m = jsonDecode(raw ?? '') as Map<String, dynamic>;
           if (m['ok'] == true) {
             speedMbps = (m['mbps'] as num?)?.toDouble();
@@ -1663,6 +1707,7 @@ class AppState extends ChangeNotifier {
           } else {
             final msg = '${m['error'] ?? ''}'.trim();
             speedError = '测速失败：${msg.isEmpty ? '核心没有返回' : msg}';
+          }
           }
         }
       }
@@ -1910,7 +1955,7 @@ class AppState extends ChangeNotifier {
         }
         try {
           final ms = await _ch.invokeMethod<int>('probe', {
-            'server': NodeConfig.normalizeServer(n.server) ?? n.server,
+            'server': NodeConfig.normalizeServer(n.dialServer) ?? n.dialServer,
             'password': n.password,
             'sni': n.sni,
           });
@@ -1931,7 +1976,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final baseServer = NodeConfig.normalizeServer(node.server);
+    final baseServer = NodeConfig.normalizeServer(node.dialServer);
     if (baseServer == null) {
       lastError = '服务器地址无效：${node.server}（格式 host:port，默认端口 15300）';
       notifyListeners();

@@ -151,10 +151,20 @@ impl HybridInitiator {
         let sid = u32::from_be_bytes(pt[8..12].try_into().unwrap());
         let (versions, peer_caps) = parse_fields(&pt[12..])?;
         if sid == 0 {
+            if versions.len() == 2 {
+                return Err(Error::Version {
+                    peer_min: versions[0], peer_max: versions[1],
+                    min: self.min, max: self.max,
+                });
+            }
             return Err(Error::Malformed);
         }
         if versions.len() != 1 || versions[0] < self.min || versions[0] > self.max {
-            return Err(Error::Malformed);
+            return Err(Error::Version {
+                peer_min: versions.first().copied().unwrap_or(0),
+                peer_max: versions.last().copied().unwrap_or(0),
+                min: self.min, max: self.max,
+            });
         }
         let peer = PublicKey::from(r.x25519);
         let dh = self.secret.diffie_hellman(&peer);

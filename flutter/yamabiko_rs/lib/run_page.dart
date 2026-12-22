@@ -75,7 +75,8 @@ class _RunPageState extends State<RunPage> {
                           text: _friendlyError(err),
                           onRetry: () => s.start(),
                           onSwitch:
-                              err.contains('look handshake: no answer') &&
+                              (err.contains('look handshake: no answer') ||
+                                      err.contains('wire protocol mismatch')) &&
                                   s.nodes.length > 1
                               ? () async {
                                   final i = s.nodes.indexWhere(
@@ -491,6 +492,9 @@ String _fmtDuration(Duration d) {
 /// The last start error and the way into the core's log, shown under the
 /// status card.
 String _friendlyError(String raw) {
+  if (raw.contains('wire protocol mismatch')) {
+    return '节点协议版本不匹配：$raw。节点需升级到 tsubasa 310.29（wire 2）。';
+  }
   if (raw.contains('look handshake: no answer')) {
     return '节点没有响应：QUIC 握手超时。可能是网络屏蔽 UDP、节点地址或密码不匹配；已自动重试一次。';
   }

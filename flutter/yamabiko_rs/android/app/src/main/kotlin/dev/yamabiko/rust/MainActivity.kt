@@ -301,9 +301,10 @@ open class MainActivity : FlutterActivity() {
                         val request = call.argument<String>("request") ?: ""
                         val maxBytes = call.argument<Number>("maxBytes")?.toInt() ?: (10 shl 20)
                         val timeoutMs = call.argument<Number>("timeoutMs")?.toLong() ?: 30000L
+                        val tlsHost = call.argument<String>("tlsHost") ?: ""
                         Thread {
                             val out = try {
-                                RustTunnel.nativeFetch(addr, request, maxBytes, timeoutMs)
+                                RustTunnel.nativeFetch(addr, request, maxBytes, timeoutMs, tlsHost)
                             } catch (e: Throwable) {
                                 null
                             }

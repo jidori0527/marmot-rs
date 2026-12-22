@@ -443,6 +443,13 @@ impl ClientHandshake {
                     return Ok((Some(sess), true));
                 }
                 Err(e) => {
+                    if let crate::crypto::Error::Version { peer_min, peer_max, .. } = e {
+                        return Err(QuicError::Version {
+                            peer_min, peer_max,
+                            min: crate::crypto::MIN_VERSION,
+                            max: crate::crypto::VERSION,
+                        });
+                    }
                     if !matches!(e, crate::crypto::Error::Auth | crate::crypto::Error::Short) {
                         return Err(QuicError::Bad);
                     }

@@ -467,8 +467,9 @@ impl NetStack {
                                 "block"
                             }
                             Some(Action::Direct) => {
-                                f.direct = Some(direct::dial(&f.target));
-                                directs += 1;
+                                let d = direct::dial(&f.target);
+                                if d.to_net.is_some() { directs += 1; }
+                                f.direct = Some(d);
                                 "direct"
                             }
                             Some(Action::Tunnel) => {
@@ -491,8 +492,9 @@ impl NetStack {
                                         _ => false,
                                     };
                                 if direct_hit {
-                                    f.direct = Some(direct::dial(&f.target));
-                                    directs += 1;
+                                    let d = direct::dial(&f.target);
+                                    if d.to_net.is_some() { directs += 1; }
+                                    f.direct = Some(d);
                                     "direct"
                                 } else {
                                     f.stream = conns[f.lane as usize].open(&f.target);
