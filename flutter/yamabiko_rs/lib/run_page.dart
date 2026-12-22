@@ -88,7 +88,6 @@ class _RunPageState extends State<RunPage> {
                                 }
                               : null,
                         ),
-                      _SpeedCard(s: s),
                       _SpeedTestCard(s: s),
                       const _OutboundCard(),
                       _DetailsToggle(

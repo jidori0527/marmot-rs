@@ -23,24 +23,33 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     let paths = (conf["paths"] as? Int) ?? 1
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
-      let hostPort = server.split(separator: ":").first.map(String.init) ?? server
-      let r = LocalTlsRelay(host: hostPort, port: 8443)
-      r.start()
-      self.relay = r
-      let fallback = r.localPort > 0 ? "127.0.0.1:\(r.localPort)" : ""
-      if ym_start_ex(server, password, sni, rules, Int32(paths), domestic, lanes, fallback) != 0 {
-        completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: String(cString: ym_error())]))
-        return
-      }
-      let ready = ym_wait_ready(25000)
-      if ready != 1 {
-        let why = ready == 0 ? "连接超时" : String(cString: ym_error())
-        ym_stop()
-        completionHandler(NSError(domain: "marmot", code: 3, userInfo: [NSLocalizedDescriptionKey: why]))
-        return
-      }
+      // Install the tunnel settings first: NetworkExtension may withhold the
+      // extension's own network until the tunnel interface exists. Starting
+      // the core before this point made the UDP handshake time out with no
+      // logs, because no packet ever reached the node.
       self.applySettings { error in
-        if let error { ym_stop(); completionHandler(error); return }
+        if let error {
+          completionHandler(error)
+          return
+        }
+        let hostPort = server.split(separator: ":").first.map(String.init) ?? server
+        let r = LocalTlsRelay(host: hostPort, port: 8443)
+        r.start()
+        self.relay = r
+        let fallback = r.localPort > 0 ? "127.0.0.1:\(r.localPort)" : ""
+        if ym_start_ex(server, password, sni, rules, Int32(paths), domestic, lanes, fallback) != 0 {
+          self.relay?.stop(); self.relay = nil
+          completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: String(cString: ym_error())]))
+          return
+        }
+        let ready = ym_wait_ready(25000)
+        if ready != 1 {
+          let why = ready == 0 ? "连接超时" : String(cString: ym_error())
+          ym_stop()
+          self.relay?.stop(); self.relay = nil
+          completionHandler(NSError(domain: "marmot", code: 3, userInfo: [NSLocalizedDescriptionKey: why]))
+          return
+        }
         self.reading = true
         self.readLoop()
         self.startOutLoop()

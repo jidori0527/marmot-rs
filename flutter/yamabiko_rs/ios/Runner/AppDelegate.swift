@@ -140,22 +140,49 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     }
   }
 
+  private var statusText: String {
+    switch manager?.connection.status {
+    case .connected: return "connected"
+    case .connecting: return "connecting"
+    case .disconnecting: return "disconnecting"
+    case .reasserting: return "reasserting"
+    case .invalid: return "invalid"
+    default: return "disconnected"
+    }
+  }
+
   private func send(_ method: String, _ result: @escaping FlutterResult) {
     guard let session = manager?.connection as? NETunnelProviderSession else {
-      result(method == "stats" ? "{}" : (method == "logs" ? "" : (method == "appTraffic" ? "[]" : "[]")))
+      if method == "stats" {
+        result("{\"up\":false,\"err\":\"扩展未连接（\(statusText)）\"}")
+      } else if method == "logs" {
+        result("扩展未连接（\(statusText)）：没有收到 Tunnel 日志")
+      } else {
+        result("[]")
+      }
       return
     }
     do {
       try session.sendProviderMessage(method.data(using: .utf8)!) { data in
         let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         DispatchQueue.main.async {
-          if method == "stats" { result(text.isEmpty ? "{}" : text) }
-          else if method == "logs" { result(text) }
-          else { result(text.isEmpty ? "[]" : text) }
+          if method == "stats" {
+            result(text.isEmpty ? "{\"up\":false,\"err\":\"扩展返回空 stats\"}" : text)
+          } else if method == "logs" {
+            result(text.isEmpty ? "扩展没有返回日志（\(self.statusText)）" : text)
+          } else {
+            result(text.isEmpty ? "[]" : text)
+          }
         }
       }
     } catch {
-      result(method == "stats" ? "{}" : (method == "logs" ? "" : "[]"))
+      if method == "stats" {
+        result("{\"up\":false,\"err\":\"扩展无响应（\(statusText)）\"}")
+      } else if method == "logs" {
+        result("扩展无响应（\(statusText)）：没有收到 Tunnel 日志")
+      } else {
+        result("[]")
+      }
     }
   }
 
