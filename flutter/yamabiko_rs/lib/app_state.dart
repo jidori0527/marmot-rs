@@ -694,6 +694,7 @@ class AppState extends ChangeNotifier {
   Timer? _tick;
   bool _foreground = true;
   int _pollCount = 0;
+  bool _polling = false;
 
   /// 自动设备档位：默认关闭（速度优先），只限制连接路径数；节点设置保留原值。
   bool autoProfile = false;
@@ -2203,6 +2204,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _poll() async {
+    if (_polling) return;
+    _polling = true;
+    try {
     try {
       final raw = await _ch.invokeMethod<String>('stats') ?? '';
       final s = RustStats.tryDecode(raw);
@@ -2252,6 +2256,9 @@ class AppState extends ChangeNotifier {
       }
     } catch (_) {}
     if (_foreground) notifyListeners();
+    } finally {
+      _polling = false;
+    }
   }
 
   static List<Map<String, dynamic>> _decodeRows(String raw) {
@@ -2281,12 +2288,16 @@ class AppState extends ChangeNotifier {
             : s.rxBytes;
         upKbps = tx / dt / 1024;
         downKbps = rx / dt / 1024;
-        final dtx = s.directTx >= _lastDirectTx
+        final dtxRaw = s.directTx >= _lastDirectTx
             ? s.directTx - _lastDirectTx
             : s.directTx;
-        final drx = s.directRx >= _lastDirectRx
+        final drxRaw = s.directRx >= _lastDirectRx
             ? s.directRx - _lastDirectRx
             : s.directRx;
+        // Direct traffic is a subset of total traffic. Guard against a stale
+        // baseline / reset making the subset larger than the whole interval.
+        final dtx = dtxRaw > tx ? tx : dtxRaw;
+        final drx = drxRaw > rx ? rx : drxRaw;
         _lastDirectTx = s.directTx;
         _lastDirectRx = s.directRx;
         _addTraffic(tx, rx, dtx, drx);
@@ -2301,6 +2312,11 @@ class AppState extends ChangeNotifier {
     _lastSampleAt = now;
     _lastTxBytes = s.txBytes;
     _lastRxBytes = s.rxBytes;
+    // Always advance the direct baselines, even when this sample is skipped
+    // (dt < 0.2 s). Otherwise the next accepted sample attributes the whole
+    // remaining direct total to one interval, making direct > total.
+    _lastDirectTx = s.directTx;
+    _lastDirectRx = s.directRx;
   }
 
   Duration? get uptime =>
