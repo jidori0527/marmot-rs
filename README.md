@@ -30,6 +30,7 @@
   - [x] 0.20.9 / Android 0.19.6：移植 310 的精确二项概率丢失判定（FEC 修复 sizing + BBR `pastLine` / `againOnLine`）：随机丢包路径在 startup 结束时按已测丢包率重开 startup，不再卡在降速后的估计；应用受限轮次不再提前结束 startup
   - [x] 0.20.10 / Android 0.19.7：iOS/lane 隧道补 15 秒 keepalive（修长时空闲会话被服务端回收）；8 秒无回包自动重握手，超 2 分钟重建流层/netstack；iOS 扩展内存限额（128K×32 流）、输入队列 8 MiB、UDP 账本清理、FFI 线程局部串、停止 join；合并 PR #9 备份恢复 / PR #10 磁贴刷新
   - [x] 0.20.12 / Android 0.19.8：应用名统一为 Marmot Rust；反馈附平台/版本/系统/连接状态/节点与路径/线路模式/最近错误，iOS 扩展带构建号与 trace；反馈后台改存 Cloudflare D1（不再推 Telegram）
+  - [x] 0.20.13 / Android 0.19.9：切节点握手失败自动回退上一节点并重连（反馈里的死节点不再把 VPN 留在断开状态）
 - **M1 协议核心**（进行中）
   - [x] 会话层：Argon2id PSK、X25519 握手（initiator + responder）、HKDF 密钥派生、AES-256-GCM 数据包、RFC 6479 重放窗口（8128）
     —— `crates/tsubasa-core/src/crypto.rs`，5 个单测
