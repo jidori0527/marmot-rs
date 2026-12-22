@@ -57,7 +57,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: why]))
         return
       }
-      let ready = ym_wait_ready(25000)
+      let ready = ym_wait_ready(20000)
       self.note("wait_ready=\(ready)")
       if ready != 1 {
         let why = ready == 0 ? "连接超时" : String(cString: ym_error())
@@ -204,7 +204,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       "kind": "ios-tunnel",
       "message": message,
       "logs": String(body.suffix(6000)),
-      "meta": "Marmot Rust 0.20.1 · \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")",
+      "meta": "Marmot Rust 0.20.2 · \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")",
     ]
     guard let url = URL(string: "https://feedback.1122275.xyz/feedback"),
           let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
