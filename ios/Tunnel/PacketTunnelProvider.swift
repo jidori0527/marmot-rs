@@ -40,45 +40,46 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     self.note("cfg psk=\(password.hasPrefix("psk:")) server=\(server) paths=\(paths) lanes=\(lanes.isEmpty ? 0 : lanes.components(separatedBy: "\n").filter { !$0.isEmpty }.count) rules=\(rules.count)")
     DispatchQueue.global(qos: .userInitiated).async { [weak self] in
       guard let self else { return }
-      // Install the tunnel settings first: NetworkExtension may withhold the
-      // extension's own network until the tunnel interface exists. Starting
-      // the core before this point made the UDP handshake time out with no
-      // logs, because no packet ever reached the node.
+      // Upstream's iOS extension starts the core and waits for the tunnel
+      // to come up first; only then does it install the tunnel settings.
+      // With settings first, setTunnelNetworkSettings never returned here.
+      let hostPort = server.split(separator: ":").first.map(String.init) ?? server
+      let r = LocalTlsRelay(host: hostPort, port: 8443)
+      r.start()
+      self.relay = r
+      let fallback = r.localPort > 0 ? "127.0.0.1:\(r.localPort)" : ""
+      self.note("relay local=\(r.localPort), starting core")
+      if ym_start_ex(server, password, sni, rules, Int32(paths), domestic, lanes, fallback) != 0 {
+        let why = String(cString: ym_error())
+        self.note("start core failed: \(why)")
+        self.upload("iOS tunnel start core failed: \(why)")
+        self.relay?.stop(); self.relay = nil
+        completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: why]))
+        return
+      }
+      let ready = ym_wait_ready(25000)
+      self.note("wait_ready=\(ready)")
+      if ready != 1 {
+        let why = ready == 0 ? "连接超时" : String(cString: ym_error())
+        let coreLog = String(cString: ym_logs())
+        self.note("start failed: \(why); core log: \(coreLog)")
+        self.upload("iOS tunnel not ready: \(why)", extra: coreLog)
+        ym_stop()
+        self.relay?.stop(); self.relay = nil
+        completionHandler(NSError(domain: "marmot", code: 3, userInfo: [NSLocalizedDescriptionKey: why]))
+        return
+      }
+      self.note("core ready")
       self.applySettings { error in
         if let error {
           self.note("applySettings failed: \(error.localizedDescription)")
           self.upload("iOS tunnel applySettings failed: \(error.localizedDescription)")
+          ym_stop()
+          self.relay?.stop(); self.relay = nil
           completionHandler(error)
           return
         }
         self.note("applySettings ok")
-        let hostPort = server.split(separator: ":").first.map(String.init) ?? server
-        let r = LocalTlsRelay(host: hostPort, port: 8443)
-        r.start()
-        self.relay = r
-        let fallback = r.localPort > 0 ? "127.0.0.1:\(r.localPort)" : ""
-        self.note("relay local=\(r.localPort), starting core")
-        if ym_start_ex(server, password, sni, rules, Int32(paths), domestic, lanes, fallback) != 0 {
-          let why = String(cString: ym_error())
-          self.note("start core failed: \(why)")
-          self.upload("iOS tunnel start core failed: \(why)")
-          self.relay?.stop(); self.relay = nil
-          completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: why]))
-          return
-        }
-        let ready = ym_wait_ready(25000)
-        self.note("wait_ready=\(ready)")
-        if ready != 1 {
-          let why = ready == 0 ? "连接超时" : String(cString: ym_error())
-          let coreLog = String(cString: ym_logs())
-          self.note("start failed: \(why); core log: \(coreLog)")
-          self.upload("iOS tunnel not ready: \(why)", extra: coreLog)
-          ym_stop()
-          self.relay?.stop(); self.relay = nil
-          completionHandler(NSError(domain: "marmot", code: 3, userInfo: [NSLocalizedDescriptionKey: why]))
-          return
-        }
-        self.note("core ready")
         self.reading = true
         self.readLoop()
         self.startOutLoop()
@@ -203,7 +204,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       "kind": "ios-tunnel",
       "message": message,
       "logs": String(body.suffix(6000)),
-      "meta": "Marmot Rust 0.19.0 · \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")",
+      "meta": "Marmot Rust 0.20.0 · \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")",
     ]
     guard let url = URL(string: "https://feedback.1122275.xyz/feedback"),
           let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
