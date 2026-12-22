@@ -26,8 +26,14 @@ class RuleEntry {
   final String kind; // suffix | exact | keyword | cidr
   final String value;
   final String key; // canonical 'kind|value'
+  final String remark; // optional inline comment, display only
 
-  const RuleEntry({required this.kind, required this.value, required this.key});
+  const RuleEntry({
+    required this.kind,
+    required this.value,
+    required this.key,
+    this.remark = '',
+  });
 }
 
 bool _validIPv4Cidr(String v) {
@@ -61,8 +67,12 @@ List<RuleEntry> parseRuleSetEntries(String body, {required String behavior}) {
     if (line.startsWith('#') || line.startsWith('//') || line.startsWith(';')) {
       continue;
     }
-    final comment = line.indexOf(' #');
-    if (comment >= 0) line = line.substring(0, comment).trim();
+    var remark = '';
+    final comment = line.indexOf('#');
+    if (comment >= 0) {
+      remark = line.substring(comment + 1).trim();
+      line = line.substring(0, comment).trim();
+    }
     if (line.startsWith('- ')) line = line.substring(2).trim();
     line = line
         .replaceFirst(RegExp(r"^[\x27\x22]"), '')
@@ -114,7 +124,7 @@ List<RuleEntry> parseRuleSetEntries(String body, {required String behavior}) {
     }
     final key = '$kind|$value';
     if (!seen.add(key)) continue;
-    out.add(RuleEntry(kind: kind, value: value, key: key));
+    out.add(RuleEntry(kind: kind, value: value, key: key, remark: remark));
     if (out.length >= 200000) break;
   }
   return out;
