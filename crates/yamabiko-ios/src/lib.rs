@@ -3,6 +3,7 @@
 //! The tunnel, netstack, streams, lanes and DNS desk are the same
 //! tsubasa-core code as Android.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::net::UdpSocket;
@@ -19,17 +20,31 @@ use tsubasa_core::stream::conn::{Config as StreamConfig, Conn};
 use tsubasa_core::tunnel::Tunnel;
 
 static STOP: AtomicBool = AtomicBool::new(false);
+static ENGINE: OnceLock<Mutex<Option<thread::JoinHandle<()>>>> = OnceLock::new();
 static READY: AtomicI32 = AtomicI32::new(0);
 static IN_Q: OnceLock<Mutex<VecDeque<Vec<u8>>>> = OnceLock::new();
+static IN_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static OUT_Q: OnceLock<Mutex<VecDeque<Vec<u8>>>> = OnceLock::new();
 static LOGS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 static STATS: OnceLock<Mutex<String>> = OnceLock::new();
 static ERR: OnceLock<Mutex<String>> = OnceLock::new();
-static ERR_C: OnceLock<Mutex<CString>> = OnceLock::new();
-static LOGS_C: OnceLock<Mutex<CString>> = OnceLock::new();
-static STATS_C: OnceLock<Mutex<CString>> = OnceLock::new();
-static PROBE_C: OnceLock<Mutex<CString>> = OnceLock::new();
-static DERIVE_C: OnceLock<Mutex<CString>> = OnceLock::new();
+thread_local! {
+    static ERR_C: RefCell<CString> = RefCell::new(CString::new("").unwrap());
+    static LOGS_C: RefCell<CString> = RefCell::new(CString::new("").unwrap());
+    static STATS_C: RefCell<CString> = RefCell::new(CString::new("").unwrap());
+    static PROBE_C: RefCell<CString> = RefCell::new(CString::new("").unwrap());
+    static DERIVE_C: RefCell<CString> = RefCell::new(CString::new("").unwrap());
+}
+
+/// Hand a string to Swift without a dangling pointer: each thread keeps its
+/// own buffer, so the pointer stays valid until that thread asks again.
+fn tls_c(key: &'static std::thread::LocalKey<RefCell<CString>>, text: &str) -> *const c_char {
+    key.with(|slot| {
+        let c = CString::new(text).unwrap_or_else(|_| CString::new("error").unwrap());
+        *slot.borrow_mut() = c;
+        slot.borrow().as_ptr()
+    })
+}
 
 fn in_q() -> &'static Mutex<VecDeque<Vec<u8>>> { IN_Q.get_or_init(|| Mutex::new(VecDeque::new())) }
 fn out_q() -> &'static Mutex<VecDeque<Vec<u8>>> { OUT_Q.get_or_init(|| Mutex::new(VecDeque::new())) }
@@ -162,11 +177,12 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
         }
     }
 
-    let mut net = NetStack::new([10, 9, 0, 2], None);
+    let mut net = NetStack::with_limits([10, 9, 0, 2], None, 128 * 1024, 32);
     net.set_route(RouteCfg { rule_mode: true, domestic: route_domestic(&domestic) });
     let rules = RuleSet::parse_with_lanes(&rules_text, &lane_map);
     net.set_rules(rules.clone());
     net.set_lanes(1 + lane_tunnels.len());
+    let rules_base = rules.clone();
     let mut dns_desk = names::DnsDesk::new(rules);
 
     let make_conn = || Conn::new(StreamConfig {
@@ -180,7 +196,7 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
     });
     let mut conns: Vec<Conn> = vec![make_conn()];
     for _ in 0..lane_tunnels.len() { conns.push(make_conn()); }
-    let token: u32 = {
+    let mut token: u32 = {
         use std::time::{SystemTime, UNIX_EPOCH};
         SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) | 0xa500_0000
     };
@@ -193,7 +209,9 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
     while !STOP.load(Ordering::Relaxed) {
         let mut batch = Vec::new();
         if let Ok(mut q) = in_q().lock() {
-            while let Some(p) = q.pop_front() { batch.push(p); }
+            let mut popped = 0usize;
+            while let Some(p) = q.pop_front() { popped += p.len(); batch.push(p); }
+            IN_BYTES.fetch_sub(popped, Ordering::Relaxed);
         }
         for p in batch {
             tun_in += 1;
@@ -255,6 +273,41 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
             );
             if let Ok(mut g) = stats().lock() { *g = j; }
         }
+        tunnel.idle_tick(Duration::from_millis(0));
+        for t in lane_tunnels.iter_mut() {
+            t.idle_tick(Duration::from_millis(0));
+        }
+        if tunnel.needs_reconnect() {
+            let quiet = tunnel.quiet_for();
+            match tunnel.reconnect(Duration::from_secs(6)) {
+                Ok(()) => {
+                    log(&format!("session reconnected after {}s of silence", quiet.as_secs()));
+                    if quiet > Duration::from_secs(120) {
+                        // The server drops a stream connection after two minutes
+                        // with nothing on it. Past that a late re-handshake
+                        // cannot resume the old streams; start new ones and
+                        // fresh stack state so new connections work again.
+                        net = NetStack::with_limits([10, 9, 0, 2], None, 128 * 1024, 32);
+                        net.set_route(RouteCfg { rule_mode: true, domestic: route_domestic(&domestic) });
+                        net.set_rules(rules_base.clone());
+                        net.set_lanes(1 + lane_tunnels.len());
+                        dns_desk = names::DnsDesk::new(rules_base.clone());
+                        token = {
+                            use std::time::{SystemTime, UNIX_EPOCH};
+                            SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) | 0xa500_0000
+                        };
+                        tokens[0] = token;
+                        for i in 1..tokens.len() {
+                            tokens[i] = token.wrapping_add(i as u32);
+                        }
+                        for c in conns.iter_mut() { *c = make_conn(); }
+                        log("stream layer and netstack reset after long silence");
+                    }
+                    for c in conns.iter_mut() { c.ping(); }
+                }
+                Err(e) => log(&format!("reconnect: {e}")),
+            }
+        }
         thread::sleep(Duration::from_millis(2));
     }
     log("stopped");
@@ -272,10 +325,18 @@ pub extern "C" fn ym_start(server: *const c_char, password: *const c_char, sni: 
 pub extern "C" fn ym_start_ex(server: *const c_char, password: *const c_char, sni: *const c_char,
                               rules: *const c_char, paths: i32, domestic: *const c_char,
                               lanes: *const c_char, fallback: *const c_char) -> i32 {
+    // One engine at a time: stop the old one and wait for it to leave its
+    // queues and globals before the new one clears the stop flag.
+    STOP.store(true, Ordering::SeqCst);
+    if let Some(slot) = ENGINE.get() {
+        let old = slot.lock().ok().and_then(|mut g| g.take());
+        if let Some(h) = old { let _ = h.join(); }
+    }
     STOP.store(false, Ordering::SeqCst);
     READY.store(0, Ordering::SeqCst);
     if let Ok(mut g) = err().lock() { g.clear(); }
     if let Ok(mut q) = in_q().lock() { q.clear(); }
+    IN_BYTES.store(0, Ordering::Relaxed);
     if let Ok(mut q) = out_q().lock() { q.clear(); }
     let server = cstr(server); let password = cstr(password); let sni = cstr(sni); let rules_text = cstr(rules);
     let domestic = cstr(domestic); let lanes = cstr(lanes); let fallback = cstr(fallback);
@@ -284,7 +345,8 @@ pub extern "C" fn ym_start_ex(server: *const c_char, password: *const c_char, sn
         return -1;
     }
     let paths = paths.max(1) as usize;
-    thread::spawn(move || run_engine(server, password, sni, rules_text, paths, domestic, lanes, fallback));
+    let h = thread::spawn(move || run_engine(server, password, sni, rules_text, paths, domestic, lanes, fallback));
+    if let Some(slot) = ENGINE.get() { if let Ok(mut g) = slot.lock() { *g = Some(h); } }
     0
 }
 
@@ -304,7 +366,9 @@ pub extern "C" fn ym_input(ptr: *const u8, len: usize) -> i32 {
     if ptr.is_null() || len == 0 || len > 65535 { return -1; }
     let p = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
     if let Ok(mut q) = in_q().lock() {
-        if q.len() > 4096 { return -1; }
+        let bytes = IN_BYTES.load(Ordering::Relaxed);
+        if q.len() > 4096 || bytes + p.len() > 8 * 1024 * 1024 { return -1; }
+        IN_BYTES.fetch_add(p.len(), Ordering::Relaxed);
         q.push_back(p);
         0
     } else { -1 }
@@ -328,10 +392,7 @@ pub extern "C" fn ym_take(buf: *mut u8, cap: usize) -> i32 {
 pub extern "C" fn ym_probe_name(host: *const c_char) -> *const c_char {
     let h = cstr(host);
     let out = names::probe(h.trim());
-    let c = CString::new(out).unwrap_or_else(|_| CString::new("{}").unwrap());
-    let g = PROBE_C.get_or_init(|| Mutex::new(CString::new("{}").unwrap()));
-    if let Ok(mut slot) = g.lock() { *slot = c; return slot.as_ptr(); }
-    b"\0".as_ptr() as *const c_char
+    tls_c(&PROBE_C, &out)
 }
 
 #[no_mangle]
@@ -340,10 +401,8 @@ pub extern "C" fn ym_derive_psk(password: *const c_char) -> *const c_char {
     let key = tsubasa_core::crypto::derive_psk(p.as_bytes());
     let mut hex = String::with_capacity(64);
     for b in key { hex.push_str(&format!("{:02x}", b)); }
-    let c = CString::new(hex).unwrap_or_else(|_| CString::new("").unwrap());
-    let g = DERIVE_C.get_or_init(|| Mutex::new(CString::new("").unwrap()));
-    if let Ok(mut slot) = g.lock() { *slot = c; return slot.as_ptr(); }
-    b"\0".as_ptr() as *const c_char
+    let owned = hex;
+    tls_c(&DERIVE_C, &owned)
 }
 
 #[no_mangle]
@@ -355,31 +414,25 @@ pub extern "C" fn ym_running() -> i32 {
 pub extern "C" fn ym_stop() { STOP.store(true, Ordering::SeqCst); }
 
 #[no_mangle]
-pub extern "C" fn ym_version() -> *const c_char { b"0.20.9-ios\0".as_ptr() as *const c_char }
+pub extern "C" fn ym_version() -> *const c_char { b"0.20.10-ios\0".as_ptr() as *const c_char }
 
 #[no_mangle]
 pub extern "C" fn ym_error() -> *const c_char {
     let s = err().lock().map(|g| g.clone()).unwrap_or_default();
-    let c = CString::new(s).unwrap_or_else(|_| CString::new("error").unwrap());
-    let g = ERR_C.get_or_init(|| Mutex::new(CString::new("").unwrap()));
-    if let Ok(mut slot) = g.lock() { *slot = c; return slot.as_ptr(); }
-    b"\0".as_ptr() as *const c_char
+    let owned = s;
+    tls_c(&ERR_C, &owned)
 }
 
 #[no_mangle]
 pub extern "C" fn ym_logs() -> *const c_char {
     let text = logs().lock().map(|g| g.join("\n")).unwrap_or_default();
-    let c = CString::new(text).unwrap_or_else(|_| CString::new("").unwrap());
-    let g = LOGS_C.get_or_init(|| Mutex::new(CString::new("").unwrap()));
-    if let Ok(mut slot) = g.lock() { *slot = c; return slot.as_ptr(); }
-    b"\0".as_ptr() as *const c_char
+    let owned = text;
+    tls_c(&LOGS_C, &owned)
 }
 
 #[no_mangle]
 pub extern "C" fn ym_stats() -> *const c_char {
     let text = stats().lock().map(|g| g.clone()).unwrap_or_default();
-    let c = CString::new(if text.is_empty() { "{}".into() } else { text }).unwrap_or_else(|_| CString::new("{}").unwrap());
-    let g = STATS_C.get_or_init(|| Mutex::new(CString::new("{}").unwrap()));
-    if let Ok(mut slot) = g.lock() { *slot = c; return slot.as_ptr(); }
-    b"\0".as_ptr() as *const c_char
+    let owned = if text.is_empty() { "{}".to_string() } else { text };
+    tls_c(&STATS_C, &owned)
 }

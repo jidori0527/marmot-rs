@@ -26,7 +26,7 @@ use crate::stream::Conn;
 
 const MTU: usize = 1500;
 const SOCK_BUF: usize = 512 * 1024;
-const MAX_FLOWS: usize = 256;
+const MAX_FLOWS: usize = 64;
 
 struct TunDev {
     rx: VecDeque<Vec<u8>>,
@@ -190,6 +190,10 @@ pub struct NetStack {
     local: Ipv4Address,
     /// Whether the stack was given an IPv6 address (route.ipv6 = tunnel).
     v6: bool,
+    /// Per-direction TCP socket buffer and concurrent TCP flow cap. The iOS
+    /// extension has a 15 MB process budget, so it asks for smaller ones.
+    sock_buf: usize,
+    max_flows: usize,
     sixes: u64,
     directs: u64,
     direct_tx: u64,
@@ -198,6 +202,13 @@ pub struct NetStack {
 
 impl NetStack {
     pub fn new(local: [u8; 4], local6: Option<[u8; 16]>) -> NetStack {
+        Self::with_limits(local, local6, SOCK_BUF, MAX_FLOWS)
+    }
+
+    /// A stack with explicit per-direction TCP buffer bytes and flow cap.
+    pub fn with_limits(local: [u8; 4], local6: Option<[u8; 16]>, sock_buf: usize, max_flows: usize) -> NetStack {
+        let sock_buf = sock_buf.max(16 * 1024);
+        let max_flows = max_flows.max(4);
         let mut dev = TunDev {
             rx: VecDeque::new(),
             tx: Vec::new(),
@@ -236,6 +247,8 @@ impl NetStack {
             ip_rules: HashMap::new(),
             local: ip,
             v6: local6.is_some(),
+            sock_buf,
+            max_flows,
             sixes: 0,
             directs: 0,
             direct_tx: 0,
@@ -334,11 +347,11 @@ impl NetStack {
             .iter()
             .any(|f| f.lport == lport && f.remote == remote && f.rport == rport);
         if flags & 0x02 != 0 && flags & 0x10 == 0 && !known {
-            if self.flows.len() >= MAX_FLOWS {
+            if self.flows.len() >= self.max_flows {
                 return; // smoltcp will answer with a RST
             }
-            let rx = tcp::SocketBuffer::new(vec![0u8; SOCK_BUF]);
-            let tx = tcp::SocketBuffer::new(vec![0u8; SOCK_BUF]);
+            let rx = tcp::SocketBuffer::new(vec![0u8; self.sock_buf]);
+            let tx = tcp::SocketBuffer::new(vec![0u8; self.sock_buf]);
             let mut sock = tcp::Socket::new(rx, tx);
             // The socket is the destination end: its local endpoint is what
             // the app dialled (the remote address and port), not the app's.
@@ -696,8 +709,26 @@ impl NetStack {
         out
     }
 
+    /// Drop UDP ledger rows idle for five minutes; cap the table so a scan
+    /// cannot grow it without bound. The ledger is only for the flow page.
+    fn sweep_udp(&mut self) {
+        if self.udp_flows.len() < 256 {
+            return;
+        }
+        let now = StdInstant::now();
+        self.udp_flows.retain(|_, f| now.saturating_duration_since(f.last) < Duration::from_secs(300));
+        while self.udp_flows.len() > 1024 {
+            let oldest = self.udp_flows.iter().min_by_key(|(_, f)| f.last).map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => { self.udp_flows.remove(&k); }
+                None => break,
+            }
+        }
+    }
+
     /// Account one outbound raw UDP packet (QUIC, DNS, ...) for the app ledger.
     pub fn note_udp_out(&mut self, pkt: &[u8]) {
+        self.sweep_udp();
         let Some((local, remote)) = udp_ends(pkt) else {
             return;
         };
@@ -727,6 +758,7 @@ impl NetStack {
 
     /// Account one inbound raw UDP packet (its endpoints are reversed).
     pub fn note_udp_in(&mut self, pkt: &[u8]) {
+        self.sweep_udp();
         let Some((remote, local)) = udp_ends(pkt) else {
             return;
         };

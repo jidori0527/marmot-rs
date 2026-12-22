@@ -115,6 +115,6 @@ class YamabikoColors {
 /// The app's own release, shown at the foot of the settings page.
 /// iOS and Android are released independently; an iOS-only release must not
 /// make the Android app think there is an update.
-const String kAppVersionIOS = "0.20.9";
-const String kAppVersionAndroid = "0.19.6";
+const String kAppVersionIOS = "0.20.10";
+const String kAppVersionAndroid = "0.19.7";
 String get kAppVersion => Platform.isIOS ? kAppVersionIOS : kAppVersionAndroid;

@@ -190,7 +190,9 @@ pub struct Tunnel {
     pub sent: u64,
     pub recv: u64,
     last_out: Instant,
-    last_ack: Instant,
+    last_heard: Instant,
+    psk: [u8; 32],
+    sni: String,
     epoch: Instant,
     rr: usize,
     paths: Vec<PathState>,
@@ -340,7 +342,9 @@ impl Tunnel {
             sent: 0,
             recv: 0,
             last_out: now,
-            last_ack: now,
+            last_heard: now,
+            psk,
+            sni: sni.to_string(),
             epoch: now,
             rr: 0,
             paths: states,
@@ -575,6 +579,35 @@ impl Tunnel {
         self.send_keepalive_on(0);
     }
 
+    /// How long ago the last packet from the server was decrypted.
+    pub fn quiet_for(&self) -> Duration {
+        self.last_heard.elapsed()
+    }
+
+    /// True when something has gone out since the last packet heard and
+    /// nothing has come back for long enough that the session must be assumed
+    /// gone. A live server answers keepalives, so an idle tunnel that asks is
+    /// heard.
+    pub fn needs_reconnect(&self) -> bool {
+        self.last_out > self.last_heard
+            && self.last_heard.elapsed() > Duration::from_secs(8)
+    }
+
+    /// Make a fresh session to the same server, keeping the stream layer's
+    /// token: the server's stream connection belongs to the token, not the
+    /// session, so flows survive a re-handshake (`streams.go` in tsubasa).
+    pub fn reconnect(&mut self, timeout: Duration) -> Result<(), String> {
+        let peer = self.socks.first().and_then(|s| s.peer_addr().ok())
+            .ok_or_else(|| "reconnect: no peer".to_string())?;
+        let bind = if peer.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+        let sock = UdpSocket::bind(bind).map_err(|e| format!("reconnect bind: {e}"))?;
+        sock.connect(peer).map_err(|e| format!("reconnect connect: {e}"))?;
+        let paths = self.socks.len();
+        let fresh = Self::connect_look_paths(sock, self.psk, &self.sni, timeout, paths)?;
+        *self = fresh;
+        Ok(())
+    }
+
     /// One round of the version-2 side channel: when this path has a report
     /// owed and nothing else went, send it as a datagram of fields alone.
     pub fn idle_tick(&mut self, _wait: Duration) {
@@ -653,6 +686,7 @@ impl Tunnel {
         let Ok((pt, pk)) = self.session.open(&pkt) else {
             return;
         };
+        self.last_heard = Instant::now();
         let path = pk.path as usize;
         if path < self.paths.len() {
             let now = Instant::now();

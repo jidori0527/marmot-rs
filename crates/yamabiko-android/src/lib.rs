@@ -966,6 +966,19 @@ fn run_tun(
             let m = match st.mode { "drain" => 1, "probeBW" => 2, "probeRTT" => 3, _ => 0 };
             S_CC_MODE.store(m, Ordering::Relaxed);
         }
+        for t in lane_tunnels.iter_mut() {
+            t.idle_tick(Duration::from_millis(0));
+        }
+        if tunnel.needs_reconnect() {
+            let quiet = tunnel.quiet_for();
+            match tunnel.reconnect(Duration::from_secs(6)) {
+                Ok(()) => {
+                    log(&format!("session reconnected after {}s of silence", quiet.as_secs()));
+                    for c in conns.iter_mut() { c.ping(); }
+                }
+                Err(e) => log(&format!("reconnect: {e}")),
+            }
+        }
         tunnel.idle_tick(Duration::from_millis(0));
     }
     if let Some(f) = fetch_job.take() {
