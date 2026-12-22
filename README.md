@@ -27,6 +27,7 @@
 - **0.20.x（Rust 重写协议同步）**
   - [x] 0.20.7：同步 tsubasa 310.29 wire protocol 2 —— v2 fields 侧信道（report/seen/every/hops）、握手版本 2、TALLY 310 格式
   - [x] 0.20.8 / Android 0.19.5：iOS 切节点先停后起（不再被系统 supercede 出 reason=11）、连接中瞬态 stats 不再当错误上报；客户端路径发送历史扩到 16384、连接窗口对齐 64M/16M；Android 三个 ABI 全量重编并固化 `scripts/build-android-apk.sh`（0.19.4 APK 误用了旧 .so，0.19.5 已替换，请勿再用 0.19.4）
+  - [x] 0.20.9 / Android 0.19.6：移植 310 的精确二项概率丢失判定（FEC 修复 sizing + BBR `pastLine` / `againOnLine`）：随机丢包路径在 startup 结束时按已测丢包率重开 startup，不再卡在降速后的估计；应用受限轮次不再提前结束 startup
 - **M1 协议核心**（进行中）
   - [x] 会话层：Argon2id PSK、X25519 握手（initiator + responder）、HKDF 密钥派生、AES-256-GCM 数据包、RFC 6479 重放窗口（8128）
     —— `crates/tsubasa-core/src/crypto.rs`，5 个单测
