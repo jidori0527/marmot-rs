@@ -24,7 +24,7 @@ pub const MAX_IP_PACKET: usize = 1500;
 /// The most paths one session may open (crypto::MAX_PATHS is 16; the app's
 /// parallel-connection setting stops at 8).
 pub const MAX_PATHS: usize = 8;
-const SEND_KEEP: usize = 512;
+const SEND_KEEP: usize = 16384;
 const LOSS_TAU_S: f64 = 15.0;
 
 /// One chain segment's status (frame 0x0b), as propagated downstream.

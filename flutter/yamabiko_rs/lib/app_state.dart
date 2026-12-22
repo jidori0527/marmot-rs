@@ -1359,7 +1359,17 @@ class AppState extends ChangeNotifier {
   Future<void> restart() async {
     if (busy) return;
     await stop();
-    await Future<void>.delayed(const Duration(milliseconds: 400));
+    // stopVPNTunnel() is asynchronous. Starting immediately while iOS still
+    // reports .disconnecting used to race the old session and could leave the
+    // manager on the previous configuration (or be superseded, reason=11).
+    for (var i = 0; i < 30; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      var st = '';
+      try {
+        st = await _ch.invokeMethod<String>('vpnStatus') ?? '';
+      } catch (_) {}
+      if (st == 'disconnected' || st == 'invalid' || st.isEmpty) break;
+    }
     await start();
   }
 
@@ -1441,7 +1451,9 @@ class AppState extends ChangeNotifier {
               // failure. Breaking here made startVpn call stopVpn() one second
               // after start — the extension logged stopTunnel reason=1 and
               // never got to finish its 20 s handshake.
-              if (st.err.isNotEmpty) lastError = st.err;
+              if (st.err.isNotEmpty && !_isTransientStatsError(st.err)) {
+                lastError = st.err;
+              }
               if (vs == 'disconnected' || vs == 'invalid') break;
             }
           } catch (_) {}
@@ -1449,6 +1461,7 @@ class AppState extends ChangeNotifier {
         if (up) {
           running = true;
           connecting = false;
+          lastError = '';
           since = DateTime.now();
           _startTick();
           notifyListeners();
@@ -1965,13 +1978,16 @@ class AppState extends ChangeNotifier {
               // failure. Breaking here made startVpn call stopVpn() one second
               // after start — the extension logged stopTunnel reason=1 and
               // never got to finish its 20 s handshake.
-              if (st.err.isNotEmpty) lastError = st.err;
+              if (st.err.isNotEmpty && !_isTransientStatsError(st.err)) {
+                lastError = st.err;
+              }
               if (vs == 'disconnected' || vs == 'invalid') break;
             }
           } catch (_) {}
         }
         if (up) {
           running = true;
+          lastError = '';
           since = DateTime.now();
           _startTick();
         } else {
@@ -2236,6 +2252,7 @@ class AppState extends ChangeNotifier {
       final s = RustStats.tryDecode(raw);
       if (s != null) {
         stats = s;
+        if (s.up && _isTransientStatsError(lastError)) lastError = '';
         _sampleSpeed(s);
         if (s.err.isNotEmpty && !s.up && !_isTransientStatsError(s.err)) {
           _reportErrorOnce(s.err);

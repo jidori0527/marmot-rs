@@ -530,7 +530,9 @@ fn run_tun(
     // everything else is carried as plain IP packets in DATA frames.
     let make_conn = || Conn::new(StreamConfig {
         client: true,
-        max_packet: 1150,
+        max_packet: 1200,
+        stream_window: 16 << 20,
+        conn_window: 64 << 20,
         tail_repair: true,
         keepalive: Some(Duration::from_secs(5)),
         ..StreamConfig::default()

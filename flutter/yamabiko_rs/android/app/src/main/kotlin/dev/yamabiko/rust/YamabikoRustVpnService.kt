@@ -120,9 +120,7 @@ class YamabikoRustVpnService : VpnService() {
             return START_NOT_STICKY
         }
         tun = pfd
-        relay?.close()
-        relay = LocalTlsRelay(hostPort(server).first, 8443).also { it.start() }
-        val fallback = "127.0.0.1:${relay?.localPort ?: 0}"
+        val fallback = startRelay(server)
         handle = RustTunnel.nativeStart(
             pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback, lanes
         )
@@ -160,8 +158,7 @@ class YamabikoRustVpnService : VpnService() {
         handle = 0L
         isUp = false
         relay?.close()
-        relay = LocalTlsRelay(hostPort(server).first, 8443).also { it.start() }
-        val fallback = "127.0.0.1:${relay?.localPort ?: 0}"
+        val fallback = startRelay(server)
         handle = RustTunnel.nativeStart(
             pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback, lanes
         )
@@ -243,6 +240,22 @@ class YamabikoRustVpnService : VpnService() {
             InetSocketAddress(l.first, l.second),
             InetSocketAddress(r.first, r.second),
         )
+    }
+
+    /** Start the TCP/TLS fallback relay. A bind/constructor failure must not
+     *  take the VPN service down: the direct UDP path still works. */
+    private fun startRelay(server: String): String {
+        relay?.close()
+        relay = null
+        return try {
+            val r = LocalTlsRelay(hostPort(server).first, 8443)
+            r.start()
+            relay = r
+            "127.0.0.1:${r.localPort}"
+        } catch (e: Throwable) {
+            Log.e(TAG, "tls relay start failed: ${e.message}")
+            ""
+        }
     }
 
     private fun hostPort(s: String): Pair<String, Int> {

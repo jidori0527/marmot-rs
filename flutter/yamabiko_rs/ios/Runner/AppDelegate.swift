@@ -52,7 +52,7 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     switch call.method {
     case "finishTile": result(nil)
     case "startVpn": startVpn(args, result)
-    case "switchVpn": startVpn(args, result, replace: true)
+    case "switchVpn": switchVpn(args, result)
     case "stopVpn":
       manager?.connection.stopVPNTunnel()
       result(true)
@@ -190,6 +190,41 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
           self?.beginTunnel(mgr, replace: replace, result)
         }
       }
+    }
+  }
+
+  /// Replacing a node used to call startVPNTunnel() on a manager that was
+  /// already active. iOS answers that by stopping the old session with
+  /// NEProviderStopReasonSuperceded (11) and starts the new one, which the
+  /// tunnel extension reports as an error. A node switch is not an error:
+  /// stop the old session, wait until the system says it is gone, then start
+  /// the new configuration normally.
+  private func switchVpn(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    guard let mgr = manager else {
+      startVpn(args, result)
+      return
+    }
+    let st = mgr.connection.status
+    if st == .connected || st == .connecting || st == .reasserting || st == .disconnecting {
+      SharedStore.appendLog("app: switchVpn stop old session status=\(st.rawValue)")
+      mgr.connection.stopVPNTunnel()
+      waitForStop(mgr, tries: 0) { [weak self] in
+        self?.startVpn(args, result)
+      }
+      return
+    }
+    startVpn(args, result)
+  }
+
+  private func waitForStop(_ mgr: NETunnelProviderManager, tries: Int,
+                           _ done: @escaping () -> Void) {
+    let st = mgr.connection.status
+    if st == .disconnected || st == .invalid || tries >= 50 {
+      done()
+      return
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+      self?.waitForStop(mgr, tries: tries + 1, done)
     }
   }
 

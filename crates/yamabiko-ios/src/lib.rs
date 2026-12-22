@@ -171,7 +171,9 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
 
     let make_conn = || Conn::new(StreamConfig {
         client: true,
-        max_packet: 1150,
+        max_packet: 1200,
+        stream_window: 16 << 20,
+        conn_window: 64 << 20,
         tail_repair: true,
         keepalive: Some(Duration::from_secs(5)),
         ..StreamConfig::default()
@@ -353,7 +355,7 @@ pub extern "C" fn ym_running() -> i32 {
 pub extern "C" fn ym_stop() { STOP.store(true, Ordering::SeqCst); }
 
 #[no_mangle]
-pub extern "C" fn ym_version() -> *const c_char { b"0.20.7-ios\0".as_ptr() as *const c_char }
+pub extern "C" fn ym_version() -> *const c_char { b"0.20.8-ios\0".as_ptr() as *const c_char }
 
 #[no_mangle]
 pub extern "C" fn ym_error() -> *const c_char {
