@@ -73,6 +73,7 @@ struct PathState {
     loss: Option<f64>,
     last_send: Option<Instant>,
     last_heard: Option<Instant>,
+    last_report: Option<Instant>,
 }
 
 impl PathState {
@@ -97,6 +98,7 @@ impl PathState {
             loss: None,
             last_send: None,
             last_heard: None,
+            last_report: None,
         }
     }
 
@@ -159,6 +161,27 @@ impl PathState {
     }
 }
 
+/// One version-2 declaration this end makes (5.2): sent until the peer names
+/// its version in a FieldSeen.
+#[derive(Default)]
+struct Decl {
+    tag: u8,
+    val: Vec<u8>,
+    ver: u16,
+    sent: bool,
+    seen: bool,
+}
+
+/// Version-2 side channel state: declarations, reports owed and the peer's
+/// `reports wanted` interval.
+#[derive(Default)]
+struct Fields {
+    decls: Vec<Decl>,
+    seen_out: Vec<u8>,
+    every_us: u32,
+    want_hops: bool,
+}
+
 pub struct Tunnel {
     socks: Vec<UdpSocket>,
     pub session: Session,
@@ -172,6 +195,7 @@ pub struct Tunnel {
     rr: usize,
     paths: Vec<PathState>,
     hops: Vec<HopStat>,
+    fields: Fields,
 }
 
 impl Tunnel {
@@ -297,6 +321,17 @@ impl Tunnel {
             }
         }
         let now = Instant::now();
+        let mut fields = Fields::default();
+        // Ask the server for a path report every 250 ms (path cards / RTT) and
+        // for its hop status once when it is a relay that has hops.
+        fields.decls.push(Decl {
+            tag: frame::FIELD_EVERY,
+            val: 250_000u32.to_be_bytes().to_vec(),
+            ver: 1,
+            sent: false,
+            seen: false,
+        });
+        fields.want_hops = session.peer_caps() & (1 << 6) != 0;
         Ok(Tunnel {
             socks,
             session,
@@ -310,6 +345,7 @@ impl Tunnel {
             rr: 0,
             paths: states,
             hops: Vec::new(),
+            fields,
         })
     }
 
@@ -388,13 +424,17 @@ impl Tunnel {
         p
     }
 
-    /// Seal one frame on `path`, shape it, write it to that path's socket and
-    /// remember the send by its counter for round-trip reports.
-    fn write_frame_on(&mut self, path: usize, frame: Vec<u8>) -> io::Result<()> {
+    /// Seal one version-2 plaintext on `path`, shape it, write it and remember
+    /// the send by its counter for round-trip reports.
+    fn write_plain_on(&mut self, path: usize, plain: Vec<u8>, want: bool) -> io::Result<()> {
         let mut wire = self
             .session
-            .seal_path(path as u8, &frame)
+            .seal_path(path as u8, &plain)
             .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("{e:?}")))?;
+        if want {
+            // seal_path returns the sealed datagram; the flag is inside the
+            // plaintext, so nothing to set here.
+        }
         // capture the counter before the shaper rewrites the datagram
         let ctr = if wire.len() >= 12 {
             let mut b = [0u8; 8];
@@ -420,6 +460,77 @@ impl Tunnel {
         self.paths[path].note_send(ctr, now);
         self.paths[path].sent_bytes += wire.len() as u64;
         Ok(())
+    }
+
+    /// Seal one frame on `path`, attaching whatever declaration/report fields
+    /// are due and fit, then write it.
+    fn write_frame_on(&mut self, path: usize, frame: Vec<u8>) -> io::Result<()> {
+        let room = 1380usize.saturating_sub(frame.len() + 2);
+        let fields = self.take_fields(path, room);
+        let plain = frame::join_fields(&frame, &fields, false);
+        self.write_plain_on(path, plain, false)
+    }
+
+    /// Fields that are due on `path`: a report this path is owed, unseen
+    /// declarations, versions of the peer's to acknowledge and one hop ask.
+    fn take_fields(&mut self, path: usize, room: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        if !self.fields.seen_out.is_empty() && out.len() + 2 + self.fields.seen_out.len() <= room {
+            frame::append_field(&mut out, frame::FIELD_SEEN, &self.fields.seen_out);
+            self.fields.seen_out.clear();
+        }
+        for d in self.fields.decls.iter_mut() {
+            if d.seen || out.len() + 4 + d.val.len() > room {
+                continue;
+            }
+            let mut v = Vec::with_capacity(2 + d.val.len());
+            v.extend_from_slice(&d.ver.to_be_bytes());
+            v.extend_from_slice(&d.val);
+            frame::append_field(&mut out, d.tag, &v);
+            d.sent = true;
+        }
+        if self.fields.want_hops && out.len() + 2 <= room {
+            frame::append_field(&mut out, frame::FIELD_WANT_HOPS, &[]);
+            self.fields.want_hops = false;
+        }
+        let owed = self.paths.get(path).map(|p| p.recv_owed).unwrap_or(false);
+        if owed && out.len() + frame::FIELD_ACK_LEN + 2 <= room {
+            let now = Instant::now();
+            let p = &mut self.paths[path];
+            p.recv_owed = false;
+            p.last_report = Some(now);
+            let (recv_at, held) = match p.high_at {
+                Some(at) => (
+                    at.saturating_duration_since(self.epoch).as_micros() as u64,
+                    now.saturating_duration_since(at)
+                        .as_micros()
+                        .min(u32::MAX as u128) as u32,
+                ),
+                None => (0, 0),
+            };
+            out.extend_from_slice(&frame::build_field_report(
+                path as u8,
+                p.high_ctr,
+                p.recv,
+                p.recv_bytes,
+                recv_at,
+                held,
+            ));
+        }
+        out
+    }
+
+    /// A datagram of fields and no frame (TypeNone), for a report that has
+    /// nothing to ride on.
+    fn send_fields_on(&mut self, path: usize, _want: bool) {
+        let fields = self.take_fields(path, 1300);
+        if fields.is_empty() {
+            return;
+        }
+        let body = [0u8];
+        let plain = frame::join_fields(&body, &fields, false);
+        let _ = self.write_plain_on(path, plain, false);
+        self.last_out = Instant::now();
     }
 
     /// Seal one IP packet into a DATA frame and send it on the next path.
@@ -455,7 +566,7 @@ impl Tunnel {
     }
 
     fn send_keepalive_on(&mut self, path: usize) {
-        let _ = self.write_frame_on(path, frame::build_keepalive(0));
+        let _ = self.write_frame_on(path, frame::build_keepalive_want(0));
         self.last_out = Instant::now();
     }
 
@@ -464,44 +575,19 @@ impl Tunnel {
         self.send_keepalive_on(0);
     }
 
-    /// Report what we received on each path (client ACKs): the server measures
-    /// its sending on a path by these, and so picks which paths to carry its
-    /// traffic on.
-    fn send_acks(&mut self) {
-        let now = Instant::now();
-        for i in 0..self.paths.len() {
-            if !self.paths[i].recv_owed {
-                continue;
-            }
-            let p = &mut self.paths[i];
-            p.recv_owed = false;
-            let ctr = p.high_ctr;
-            let packets = p.recv;
-            let bytes = p.recv_bytes;
-            let (recv_at, held) = match p.high_at {
-                Some(at) => (
-                    at.saturating_duration_since(self.epoch).as_micros() as u64,
-                    now.saturating_duration_since(at).as_micros().min(u32::MAX as u128) as u32,
-                ),
-                None => (0, 0),
-            };
-            let f = frame::build_ack(i as u8, ctr, packets, bytes, recv_at, held, 0);
-            let _ = self.write_frame_on(i, f);
-        }
-    }
-
-    /// Call once a round: keeps the NAT binding of an idle tunnel alive by
-    /// sending a KEEPALIVE on each path when nothing has gone out for 15
-    /// seconds, and sends path reports every half second.
+    /// One round of the version-2 side channel: when this path has a report
+    /// owed and nothing else went, send it as a datagram of fields alone.
     pub fn idle_tick(&mut self, _wait: Duration) {
         if self.last_out.elapsed() >= Duration::from_secs(15) {
             for i in 0..self.socks.len() {
                 self.send_keepalive_on(i);
             }
         }
-        if self.last_ack.elapsed() >= Duration::from_millis(500) {
-            self.last_ack = Instant::now();
-            self.send_acks();
+        for i in 0..self.socks.len() {
+            let owed = self.paths[i].recv_owed && self.fields.every_us > 0;
+            if owed {
+                self.send_fields_on(i, false);
+            }
         }
     }
 
@@ -570,20 +656,113 @@ impl Tunnel {
         let path = pk.path as usize;
         if path < self.paths.len() {
             let now = Instant::now();
+            let every = self.fields.every_us as u64;
             let st = &mut self.paths[path];
             st.recv += 1;
             st.recv_bytes += pkt.len() as u64;
             st.high_ctr = raw_ctr;
             st.high_at = Some(now);
-            st.recv_owed = true;
+            let due = st
+                .last_report
+                .map(|t| every > 0 && now.saturating_duration_since(t) >= Duration::from_micros(every))
+                .unwrap_or(every > 0);
+            if due {
+                st.recv_owed = true;
+            }
             st.last_heard = Some(now);
         } else {
             return;
         }
-        if let Ok(f) = Frame::parse(&pt) {
+        let Ok((body, fields, want)) = frame::split_plain(&pt) else {
+            return;
+        };
+        for (tag, value) in frame::FieldIter::new(fields) {
+            self.handle_field(path, tag, value);
+        }
+        if want {
+            self.paths[path].recv_owed = true;
+            self.send_fields_on(path, true);
+        }
+        if let Ok(f) = Frame::parse(body) {
             self.handle_frame(path, f, ips, streams, 0);
         }
     }
+
+    /// Take one version-2 field that arrived on `path`.
+    fn handle_field(&mut self, path: usize, tag: u8, v: &[u8]) {
+        if (frame::FIELD_FEC..=frame::FIELD_EVERY).contains(&tag) && v.len() >= 2 {
+            let mut named = false;
+            let mut i = 0;
+            while i + 3 <= self.fields.seen_out.len() {
+                if self.fields.seen_out[i] == tag {
+                    self.fields.seen_out[i + 1] = v[0];
+                    self.fields.seen_out[i + 2] = v[1];
+                    named = true;
+                }
+                i += 3;
+            }
+            if !named {
+                self.fields.seen_out.extend_from_slice(&[tag, v[0], v[1]]);
+            }
+        }
+        match tag {
+            frame::FIELD_REPORT => {
+                if v.len() >= frame::FIELD_ACK_LEN {
+                    let p = v[0] as usize;
+                    let counter = u64::from_be_bytes(v[1..9].try_into().unwrap());
+                    let packets = u64::from_be_bytes(v[9..17].try_into().unwrap());
+                    let bytes = u64::from_be_bytes(v[17..25].try_into().unwrap());
+                    let held = u32::from_be_bytes(v[33..37].try_into().unwrap());
+                    if p < self.paths.len() {
+                        let now = Instant::now();
+                        self.paths[p].on_ack(counter, packets, bytes, held, now);
+                    }
+                }
+            }
+            frame::FIELD_SEEN => {
+                for chunk in v.chunks_exact(3) {
+                    let tag = chunk[0];
+                    let ver = u16::from_be_bytes([chunk[1], chunk[2]]);
+                    for d in self.fields.decls.iter_mut() {
+                        if d.tag == tag && d.ver == ver {
+                            d.seen = true;
+                        }
+                    }
+                }
+            }
+            frame::FIELD_HOPS => {
+                for chunk in v.chunks_exact(frame::FIELD_HOP_LEN) {
+                    let h = HopStat {
+                        hop: chunk[0],
+                        rtt_ms: u16::from_be_bytes([chunk[1], chunk[2]]),
+                        loss_q: u16::from_be_bytes([chunk[3], chunk[4]]),
+                        kbps: u32::from_be_bytes([chunk[5], chunk[6], chunk[7], chunk[8]]),
+                        low: u16::from_be_bytes([chunk[9], chunk[10]]),
+                        high: u16::from_be_bytes([chunk[11], chunk[12]]),
+                    };
+                    if let Some(slot) = self.hops.iter_mut().find(|x| x.hop == h.hop) {
+                        *slot = h;
+                    } else {
+                        self.hops.push(h);
+                    }
+                }
+                self.hops.sort_by_key(|x| x.hop);
+            }
+            frame::FIELD_EVERY => {
+                if v.len() >= 6 {
+                    self.fields.every_us =
+                        u32::from_be_bytes([v[2], v[3], v[4], v[5]]);
+                }
+            }
+            frame::FIELD_WANT_HOPS | frame::FIELD_FEC
+            | frame::FIELD_SHAPE | frame::FIELD_CARRY | frame::FIELD_PORTS
+            | frame::FIELD_ADDRS4 | frame::FIELD_ADDRS6 | frame::FIELD_PLACE => {
+                let _ = path;
+            }
+            _ => {}
+        }
+    }
+
 
     fn handle_frame(
         &mut self,
@@ -637,9 +816,9 @@ impl Tunnel {
                 self.hops.sort_by_key(|x| x.hop);
             }
             Frame::Keepalive { .. } => {
-                // answer with a bare keepalive on the path it came in on, so
-                // the far end keeps the session and that path alive
-                self.send_keepalive_on(rx_path);
+                // Version 2: a keepalive's FlagWant (bit 6) asks for a report,
+                // which handle_wire answered above. A plain keepalive asks
+                // nothing and must not be answered with another keepalive.
             }
             _ => {}
         }

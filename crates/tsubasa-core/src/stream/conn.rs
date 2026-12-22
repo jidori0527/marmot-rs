@@ -2552,6 +2552,33 @@ impl Conn {
             self.gone();
             return;
         }
+        // Version 310 TALLY no longer carries bytes/delay/missing; the path
+        // account lives in the tunnel's report. Reconstruct enough of the old
+        // shape from what this end sent, so the in-process rate control keeps
+        // RTT and delivered samples without stalling.
+        let t = if t.bytes == 0 && t.ahead == 0 && t.missing == 0 && t.delay == 0 {
+            let mut ahead = 0u64;
+            let mut upto = 0u64;
+            for p in &self.unacked {
+                let pb = p.borrow();
+                if pb.pn <= t.largest {
+                    upto += pb.size as u64;
+                    if pb.pn >= t.settled {
+                        ahead += pb.size as u64;
+                    }
+                }
+            }
+            Tally {
+                bytes: self.settled.saturating_add(upto),
+                ahead,
+                missing: 0,
+                delay: 0,
+                ..t.clone()
+            }
+        } else {
+            t.clone()
+        };
+        let t = &t;
         let was = self.far;
         if t.bytes < was.bytes
             || t.settled < was.settled

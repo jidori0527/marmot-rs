@@ -31,14 +31,12 @@ pub struct Tally {
 }
 
 pub fn append_tally(b: &mut Vec<u8>, t: &Tally) {
+    // Version 310 TALLY: largest, settled delta, next delta, stripes; the
+    // per-path delay/bytes/loss accounting moved to the tunnel's own report.
     b.push(F_TALLY);
     put_uv(b, t.largest);
-    put_uv(b, t.delay);
     put_uv(b, t.largest + 1 - t.settled);
     put_uv(b, t.largest + 1 - t.next);
-    put_uv(b, t.missing);
-    put_uv(b, t.bytes);
-    put_uv(b, t.ahead);
     let mut n = (t.stripes.len() as u64) << 1;
     if t.more {
         n |= 1;
@@ -65,14 +63,10 @@ pub fn append_tally(b: &mut Vec<u8>, t: &Tally) {
 pub fn read_tally(r: &mut Reader) -> Option<Tally> {
     let mut t = Tally {
         largest: r.uv(),
-        delay: r.uv(),
         ..Default::default()
     };
     let settled = r.uv();
     let next = r.uv();
-    t.missing = r.uv();
-    t.bytes = r.uv();
-    t.ahead = r.uv();
     let n = r.uv();
     if r.err
         || settled > t.largest + 1

@@ -31,8 +31,8 @@ const HS_RESP_HEAD: usize = 32 + NONCE_SIZE; // 44
 const HS_INIT_MIN: usize = HS_INIT_HEAD + 8 + TAG_SIZE; // 72
 const HS_RESP_MIN: usize = HS_RESP_HEAD + 8 + 4 + TAG_SIZE; // 72
 
-pub const VERSION: u8 = 1;
-pub const MIN_VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
+pub const MIN_VERSION: u8 = 2;
 
 /// Capabilities (PROTOCOL.md 3.3).
 pub const CAP_PQ: u64 = 1 << 0;
@@ -760,7 +760,7 @@ mod tests {
 
         assert_eq!(client.id(), server.id());
         assert_eq!(client.caps(), CAP_STREAM | CAP_DATAGRAM);
-        assert_eq!(client.version(), 1);
+        assert_eq!(client.version(), 2);
 
         let wire = client.seal(b"\x03").unwrap();
         let (pt, pk) = server.open(&wire).unwrap();

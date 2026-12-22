@@ -7,6 +7,27 @@ use crate::crypto::Error as CryptoError;
 
 pub const DATA_HDR: usize = 7;
 pub const FRAG_HDR: usize = 13;
+
+/// Wire protocol 2: the frame's type is in the low six bits of its first byte.
+/// Bit 7 says fields follow the frame and its padding; bit 6 asks for a report.
+pub const FLAG_FIELDS: u8 = 0x80;
+pub const FLAG_WANT: u8 = 0x40;
+pub const TYPE_BITS: u8 = 0x3f;
+
+pub const FIELD_REPORT: u8 = 0x01;
+pub const FIELD_SEEN: u8 = 0x02;
+pub const FIELD_WANT_HOPS: u8 = 0x03;
+pub const FIELD_HOPS: u8 = 0x04;
+pub const FIELD_FEC: u8 = 0x10;
+pub const FIELD_SHAPE: u8 = 0x11;
+pub const FIELD_CARRY: u8 = 0x12;
+pub const FIELD_PORTS: u8 = 0x13;
+pub const FIELD_ADDRS4: u8 = 0x14;
+pub const FIELD_ADDRS6: u8 = 0x15;
+pub const FIELD_PLACE: u8 = 0x16;
+pub const FIELD_EVERY: u8 = 0x17;
+pub const FIELD_ACK_LEN: usize = 37;
+pub const FIELD_HOP_LEN: usize = 13;
 const ACK_LEN: usize = 38;
 const STATUS_LEN: usize = 14;
 const FEC_CFG_LEN: usize = 5;
@@ -14,6 +35,8 @@ const FEC_CFG_FLAGS_LEN: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
+    /// No frame: a datagram that carries only fields.
+    None,
     Data {
         seq: u32,
         data: Vec<u8>,
@@ -129,7 +152,8 @@ impl Frame {
         if plain.is_empty() {
             return Err(FrameError::Short);
         }
-        match plain[0] {
+        match plain[0] & TYPE_BITS {
+            0x00 => Ok(Frame::None),
             0x01 => {
                 if plain.len() < DATA_HDR {
                     return Err(FrameError::Short);
@@ -353,6 +377,110 @@ impl Frame {
             t => Ok(Frame::Unknown(t)),
         }
     }
+}
+
+/// Split a version-2 plaintext into the frame (with its padding), the fields
+/// behind it, and the "report now" bit. The frame slice keeps its first byte's
+/// flags; `Frame::parse` masks them off.
+pub fn split_plain(plain: &[u8]) -> Result<(&[u8], &[u8], bool), FrameError> {
+    if plain.is_empty() {
+        return Err(FrameError::Short);
+    }
+    let first = plain[0];
+    let want = first & FLAG_WANT != 0;
+    if first & FLAG_FIELDS == 0 {
+        return Ok((plain, &[], want));
+    }
+    if plain.len() < 3 {
+        return Err(FrameError::Short);
+    }
+    let n = be16(plain, plain.len() - 2) as usize;
+    if n > plain.len() - 3 {
+        return Err(FrameError::Bounds);
+    }
+    let end = plain.len() - 2;
+    Ok((&plain[..end - n], &plain[end - n..end], want))
+}
+
+/// Put fields behind a frame, setting the flags in its first byte.
+pub fn join_fields(body: &[u8], fields: &[u8], want: bool) -> Vec<u8> {
+    if fields.is_empty() && !want {
+        return body.to_vec();
+    }
+    let mut out = Vec::with_capacity(body.len() + fields.len() + 2);
+    out.extend_from_slice(body);
+    out.extend_from_slice(fields);
+    out.extend_from_slice(&(fields.len() as u16).to_be_bytes());
+    out[0] |= FLAG_FIELDS;
+    if want {
+        out[0] |= FLAG_WANT;
+    }
+    out
+}
+
+/// Append one field: tag, length, value. A value of more than 255 bytes is
+/// not one.
+pub fn append_field(b: &mut Vec<u8>, tag: u8, value: &[u8]) {
+    debug_assert!(value.len() <= 255);
+    b.push(tag);
+    b.push(value.len() as u8);
+    b.extend_from_slice(value);
+}
+
+/// Iterate fields as (tag, value).
+pub struct FieldIter<'a> {
+    b: &'a [u8],
+}
+
+impl<'a> FieldIter<'a> {
+    pub fn new(b: &'a [u8]) -> Self {
+        FieldIter { b }
+    }
+}
+
+impl<'a> Iterator for FieldIter<'a> {
+    type Item = (u8, &'a [u8]);
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.b.len() < 2 {
+            return None;
+        }
+        let n = self.b[1] as usize;
+        if self.b.len() < 2 + n {
+            return None;
+        }
+        let tag = self.b[0];
+        let value = &self.b[2..2 + n];
+        self.b = &self.b[2 + n..];
+        Some((tag, value))
+    }
+}
+
+/// The value of one report field.
+pub fn build_field_report(
+    path: u8,
+    counter: u64,
+    packets: u64,
+    bytes: u64,
+    received_at: u64,
+    held: u32,
+) -> Vec<u8> {
+    let mut v = Vec::with_capacity(FIELD_ACK_LEN + 2);
+    v.push(FIELD_REPORT);
+    v.push(FIELD_ACK_LEN as u8);
+    v.push(path);
+    v.extend_from_slice(&counter.to_be_bytes());
+    v.extend_from_slice(&packets.to_be_bytes());
+    v.extend_from_slice(&bytes.to_be_bytes());
+    v.extend_from_slice(&received_at.to_be_bytes());
+    v.extend_from_slice(&held.to_be_bytes());
+    v
+}
+
+/// A keepalive that asks for a report (flag bit 6).
+pub fn build_keepalive_want(pad_to: usize) -> Vec<u8> {
+    let mut v = build_keepalive(pad_to);
+    v[0] |= FLAG_WANT;
+    v
 }
 
 /// Encode one DATA frame, zero-padded to at least `pad_to` bytes.
