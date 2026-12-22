@@ -131,7 +131,7 @@ class YamabikoRustVpnService : VpnService() {
         }
         isUp = true
         startOwnerLoop()
-        VpnTileService.refresh()
+        VpnTileService.refresh(this)
         Log.i(TAG, "tunnel started handle=$handle fd=${pfd.fd}")
         return START_STICKY
     }
@@ -169,7 +169,7 @@ class YamabikoRustVpnService : VpnService() {
         }
         isUp = true
         startOwnerLoop()
-        VpnTileService.refresh()
+        VpnTileService.refresh(this)
         Log.i(TAG, "tunnel switched handle=$handle")
         return START_STICKY
     }
@@ -290,7 +290,7 @@ class YamabikoRustVpnService : VpnService() {
         ownerNames.clear()
         relay?.close()
         relay = null
-        VpnTileService.refresh()
+        VpnTileService.refresh(this)
         if (handle != 0L) {
             RustTunnel.nativeStop(handle)
             handle = 0
