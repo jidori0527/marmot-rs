@@ -2,7 +2,11 @@ name: ios
 on:
   workflow_dispatch:
   push:
-    paths: ["ios/**", "crates/yamabiko-ios/**", ".github/workflows/ios.yml"]
+    paths:
+      - "ios/**"
+      - "crates/yamabiko-ios/**"
+      - "flutter/yamabiko_rs/**"
+      - ".github/workflows/ios.yml"
 permissions:
   contents: write
 jobs:
@@ -13,24 +17,44 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.3"
+          channel: stable
+          cache: true
       - name: Build Rust iOS static library
         run: |
           cargo build --release --target aarch64-apple-ios -p yamabiko-ios
           mkdir -p ios/Rust
           cp target/aarch64-apple-ios/release/libyamabiko_ios.a ios/Rust/libyamabiko_ios.a
-      - name: XcodeGen
+      - name: XcodeGen tunnel extension
         run: |
           curl -L -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/xcodegen"
           export PATH="$RUNNER_TEMP/xcodegen/xcodegen/bin:$PATH"
           cd ios && xcodegen generate
-      - name: Archive
+      - name: Build MarmotTunnel.appex
         run: |
           cd ios
-          xcodebuild archive -project MarmotRS.xcodeproj -scheme MarmotRS -configuration Release             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/MarmotRS.xcarchive"             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet
-      - name: Package IPA
+          xcodebuild -project MarmotRS.xcodeproj -target MarmotTunnel -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ext" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet
+          find "$RUNNER_TEMP/ext" -name '*.appex' -maxdepth 8 -print
+      - name: Flutter iOS build
         run: |
-          APP="$RUNNER_TEMP/MarmotRS.xcarchive/Products/Applications/MarmotRS.app"
+          cd flutter/yamabiko_rs
+          flutter pub get
+          flutter build ios --release --no-codesign
+      - name: Embed tunnel extension and package IPA
+        run: |
+          APP="flutter/yamabiko_rs/build/ios/iphoneos/Runner.app"
+          APPEX=$(find "$RUNNER_TEMP/ext" -name 'MarmotTunnel.appex' | head -1)
+          echo "APP=$APP APPEX=$APPEX"
+          test -d "$APP"
+          test -d "$APPEX"
+          mkdir -p "$APP/PlugIns"
+          cp -R "$APPEX" "$APP/PlugIns/"
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R "$APP" "$RUNNER_TEMP/Payload/"
           cd "$RUNNER_TEMP" && zip -qry MarmotRS-unsigned.ipa Payload

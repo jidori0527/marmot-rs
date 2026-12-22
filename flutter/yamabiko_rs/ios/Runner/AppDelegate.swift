@@ -1,0 +1,181 @@
+import Flutter
+import UIKit
+import NetworkExtension
+
+@main
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  override func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+  ) -> Bool {
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let reg = engineBridge.pluginRegistry.registrar(forPlugin: "YamabikoBridge")
+    YamabikoBridge.register(with: reg)
+  }
+}
+
+final class YamabikoBridge: NSObject, FlutterPlugin {
+  private var manager: NETunnelProviderManager?
+  private var observer: NSObjectProtocol?
+
+  static func register(with registrar: FlutterPluginRegistrar) {
+    let channel = FlutterMethodChannel(name: "yamabiko_rs", binaryMessenger: registrar.messenger())
+    let inst = YamabikoBridge()
+    registrar.addMethodCallDelegate(inst, channel: channel)
+  }
+
+  override init() {
+    super.init()
+    reload()
+  }
+
+  private func reload() {
+    NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, _ in
+      DispatchQueue.main.async {
+        guard let self else { return }
+        self.manager = managers?.first
+        if let observer = self.observer { NotificationCenter.default.removeObserver(observer) }
+        self.observer = NotificationCenter.default.addObserver(forName: .NEVPNStatusDidChange,
+                                                               object: self.manager?.connection,
+                                                               queue: .main) { _ in }
+      }
+    }
+  }
+
+  func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    let args = call.arguments as? [String: Any] ?? [:]
+    switch call.method {
+    case "finishTile": result(nil)
+    case "startVpn": startVpn(args, result)
+    case "switchVpn": startVpn(args, result)
+    case "stopVpn":
+      manager?.connection.stopVPNTunnel()
+      result(true)
+    case "vpnActive":
+      result(manager?.connection.status == .connected)
+    case "filesDir":
+      result(NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? "")
+    case "stats": send("stats", result)
+    case "logs": send("logs", result)
+    case "flows": send("flows", result)
+    case "decisions": send("decisions", result)
+    case "hosts": send("hosts", result)
+    case "appTraffic": send("appTraffic", result)
+    case "probeName": probeName(args["host"] as? String ?? "", result)
+    case "tryName": result("{}")
+    case "probe": result(-1)
+    case "countries": result(["cn", "jp", "us", "sg", "hk", "tw", "de", "gb"])
+    case "domesticInfo":
+      let cc = args["cc"] as? String ?? "cn"
+      result("{\"cc\":\"\(cc)\",\"count\":0}")
+    case "chnrouteInfo": result("{\"date\":\"embedded\",\"count\":0}")
+    case "deviceProfile":
+      result(["cores": ProcessInfo.processInfo.processorCount,
+              "totalMemMb": Int(ProcessInfo.processInfo.physicalMemory / 1048576),
+              "lowRam": false, "powerSave": false, "thermal": 0])
+    case "takeCrashLog": result("")
+    case "listApps": result([])
+    case "setForeground": result(nil)
+    case "fetch":
+      result(FlutterError(code: "fetch", message: "fetch is Android-only", details: nil))
+    case "downloadApk": result(false)
+    case "openUrl":
+      if let s = args["url"] as? String, let u = URL(string: s) {
+        UIApplication.shared.open(u); result(true)
+      } else { result(false) }
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private func startVpn(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    let server = args["server"] as? String ?? ""
+    let password = args["password"] as? String ?? ""
+    if server.isEmpty || password.isEmpty {
+      result(FlutterError(code: "config", message: "server and password are required", details: nil)); return
+    }
+    let split = args["split"] as? String ?? "rule"
+    let cfg: [String: Any] = [
+      "server": server,
+      "password": password,
+      "sni": args["sni"] as? String ?? "www.cloudflare.com",
+      "rules": args["rules"] as? String ?? "",
+      "lanes": args["lanes"] as? String ?? "",
+      "domestic": split == "global" ? "" : (args["domestic"] as? String ?? "cn"),
+    ]
+    let mgr = manager ?? NETunnelProviderManager()
+    let proto = NETunnelProviderProtocol()
+    proto.providerBundleIdentifier = (Bundle.main.bundleIdentifier ?? "com.marmotrs.app") + ".tunnel"
+    proto.serverAddress = "Marmot"
+    proto.providerConfiguration = cfg
+    mgr.protocolConfiguration = proto
+    mgr.localizedDescription = "Marmot"
+    mgr.isEnabled = true
+    mgr.saveToPreferences { [weak self] error in
+      if let error {
+        DispatchQueue.main.async { result(FlutterError(code: "save", message: error.localizedDescription, details: nil)) }
+        return
+      }
+      mgr.loadFromPreferences { error in
+        if let error {
+          DispatchQueue.main.async { result(FlutterError(code: "load", message: error.localizedDescription, details: nil)) }
+          return
+        }
+        DispatchQueue.main.async {
+          self?.manager = mgr
+          do {
+            try mgr.connection.startVPNTunnel()
+            result(true)
+          } catch {
+            result(FlutterError(code: "start", message: error.localizedDescription, details: nil))
+          }
+        }
+      }
+    }
+  }
+
+  private func send(_ method: String, _ result: @escaping FlutterResult) {
+    guard let session = manager?.connection as? NETunnelProviderSession else {
+      result(method == "stats" ? "{}" : (method == "logs" ? "" : (method == "appTraffic" ? "[]" : "[]")))
+      return
+    }
+    session.sendProviderMessage(method.data(using: .utf8)!) { data in
+      let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+      DispatchQueue.main.async {
+        if method == "stats" { result(text.isEmpty ? "{}" : text) }
+        else if method == "logs" { result(text) }
+        else { result(text.isEmpty ? "[]" : text) }
+      }
+    }
+  }
+
+  private func probeName(_ host: String, _ result: @escaping FlutterResult) {
+    let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if h.isEmpty { result("{\"ok\":false,\"error\":\"empty\"}"); return }
+    let encoded = h.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? h
+    guard let url = URL(string: "https://dns.alidns.com/resolve?name=\(encoded)&type=A") else {
+      result("{\"ok\":false,\"error\":\"url\"}"); return
+    }
+    URLSession.shared.dataTask(with: url) { data, _, _ in
+      guard let data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        DispatchQueue.main.async { result("{\"name\":\"\(h)\",\"ok\":false,\"error\":\"no-answer\"}") }
+        return
+      }
+      var addrs: [String] = []
+      if let ans = obj["Answer"] as? [[String: Any]] {
+        for a in ans {
+          if let d = a["data"] as? String, a["type"] as? Int == 1 { addrs.append(d) }
+        }
+      }
+      let ok = (obj["Status"] as? Int) == 0 && !addrs.isEmpty
+      let list = addrs.map { "\"\($0)\"" }.joined(separator: ",")
+      DispatchQueue.main.async {
+        result("{\"name\":\"\(h)\",\"ok\":\(ok ? "true" : "false"),\"domestic\":false,\"addrs\":[\(list)]}")
+      }
+    }.resume()
+  }
+}

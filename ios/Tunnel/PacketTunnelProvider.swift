@@ -106,6 +106,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     switch text {
     case "stats": completionHandler?(Data(String(cString: ym_stats()).utf8))
     case "logs": completionHandler?(Data(String(cString: ym_logs()).utf8))
+    case "flows", "decisions", "hosts", "appTraffic": completionHandler?(Data("[]".utf8))
     default: completionHandler?(nil)
     }
   }
