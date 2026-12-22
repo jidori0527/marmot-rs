@@ -5,6 +5,7 @@
 import 'package:flutter/material.dart';
 
 import 'app_state.dart';
+import 'backup.dart';
 import 'design_page.dart';
 import 'feedback_page.dart';
 import 'geo.dart';
@@ -16,6 +17,17 @@ import 'theme.dart';
 import 'update.dart';
 import 'widgets.dart';
 
+void showCapsuleToast(BuildContext context, String message) {
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(message),
+      behavior: SnackBarBehavior.floating,
+      shape: const StadiumBorder(),
+      duration: const Duration(seconds: 3),
+    ),
+  );
+}
+
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
 
@@ -25,6 +37,56 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   bool _checking = false;
+  bool _backupBusy = false;
+
+  void _toast(String message) => showCapsuleToast(context, message);
+
+  Future<void> _exportBackup() async {
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
+    try {
+      final saved = await ConfigBackup.exportToUserLocation();
+      if (!mounted) return;
+      _toast(saved ? '配置备份已导出' : '已取消备份');
+    } catch (error) {
+      if (mounted) _toast('备份失败：$error');
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
+
+  Future<void> _restoreBackup() async {
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
+    try {
+      final source = await ConfigBackup.pickBackup();
+      if (!mounted || source == null) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('从备份恢复？'),
+          content: const Text('当前全部配置将被备份内容替换。恢复失败时会自动还原当前配置。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('恢复'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      await ConfigBackup.restoreJson(source);
+      if (mounted) _toast('配置恢复成功');
+    } catch (error) {
+      if (mounted) _toast('恢复失败：$error');
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
 
   void _push(Widget page) {
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
@@ -209,6 +271,31 @@ class _SettingsPageState extends State<SettingsPage> {
                             activeTrackColor: YamabikoColors.green,
                             onChanged: AppState.instance.setAutoProfile,
                           ),
+                        ),
+                      ),
+                    ),
+                    const _SectionLabel('备份与恢复'),
+                    AppCard(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Material(
+                        type: MaterialType.transparency,
+                        child: Column(
+                          children: [
+                            _Entry(
+                              icon: Icons.backup_outlined,
+                              title: '备份配置',
+                              subtitle: _backupBusy
+                                  ? '正在处理…'
+                                  : '导出完整配置与规则文件为 JSON',
+                              onTap: _backupBusy ? () {} : _exportBackup,
+                            ),
+                            _Entry(
+                              icon: Icons.restore_outlined,
+                              title: '从备份恢复',
+                              subtitle: '选择此前导出的 JSON 备份',
+                              onTap: _backupBusy ? () {} : _restoreBackup,
+                            ),
+                          ],
                         ),
                       ),
                     ),
