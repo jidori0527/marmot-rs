@@ -322,7 +322,12 @@ class _CustomRuleEntriesPageState extends State<CustomRuleEntriesPage> {
     final q = _query.trim().toLowerCase();
     final shown = q.isEmpty
         ? all
-        : all.where((e) => e.value.contains(q)).toList();
+        : all
+              .where(
+                (e) =>
+                    e.value.contains(q) || e.remark.toLowerCase().contains(q),
+              )
+              .toList();
     return Scaffold(
       appBar: AppBar(
         title: Text('${set.name} · ${shown.length}/${all.length}'),
@@ -347,7 +352,7 @@ class _CustomRuleEntriesPageState extends State<CustomRuleEntriesPage> {
               autofocus: false,
               decoration: const InputDecoration(
                 prefixIcon: Icon(Icons.search),
-                hintText: '搜索域名 / IP',
+                hintText: '搜索域名 / IP / 备注',
                 isDense: true,
               ),
               onChanged: (v) => setState(() => _query = v),
@@ -362,7 +367,9 @@ class _CustomRuleEntriesPageState extends State<CustomRuleEntriesPage> {
                 return SwitchListTile(
                   value: on,
                   title: Text(e.value),
-                  subtitle: Text(e.kind),
+                  subtitle: Text(
+                    e.remark.isEmpty ? e.kind : '${e.kind} · ${e.remark}',
+                  ),
                   onChanged: (v) async {
                     await widget.store.setEntryEnabled(widget.index, e.key, v);
                     if (mounted) setState(() {});

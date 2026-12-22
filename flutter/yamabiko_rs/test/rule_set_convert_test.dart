@@ -129,4 +129,21 @@ server=/local.test/114.114.114.114
     );
     expect(out.any((l) => l.startsWith('suffix|example.com')), isFalse);
   });
+
+  test('inline remarks are kept on entries and not in wire lines', () {
+    const body = '''
+payload:
+  - +.yuchu.tv # 予初
+  - DOMAIN-SUFFIX,foo.org # Foo
+''';
+    final entries = parseRuleSetEntries(body, behavior: 'domain');
+    expect(entries.map((e) => e.remark), ['予初', 'Foo']);
+    final wire = convertRuleSet(
+      body,
+      behavior: 'domain',
+      verdict: 'direct',
+      format: RuleFormat.wire,
+    );
+    expect(wire, ['suffix|yuchu.tv|direct', 'suffix|foo.org|direct']);
+  });
 }
