@@ -60,6 +60,8 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
       result(manager?.connection.status == .connected)
     case "vpnStatus":
       result(statusText)
+    case "bundleInfo":
+      result(bundleInfo)
     case "filesDir":
       result(NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? "")
     case "stats": send("stats", result)
@@ -115,6 +117,32 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     }.joined(separator: "\n")
   }
 
+  /// After re-signing with a single-app profile, some signing tools rewrite
+  /// the app's bundle id but leave the embedded .appex untouched. A provider
+  /// bundle id derived from Bundle.main then points at no extension and the
+  /// tunnel never launches (empty stats, no logs). Use the appex's real id.
+  private var appexBundleID: String {
+    if let plugins = Bundle.main.builtInPlugInsURL {
+      let info = plugins.appendingPathComponent("MarmotTunnel.appex/Info.plist")
+      if let d = NSDictionary(contentsOf: info), let id = d["CFBundleIdentifier"] as? String {
+        return id
+      }
+    }
+    return (Bundle.main.bundleIdentifier ?? "com.marmotrs.app") + ".tunnel"
+  }
+
+  private var bundleInfo: [String: Any] {
+    let plugins = Bundle.main.builtInPlugInsURL
+    let info = plugins?.appendingPathComponent("MarmotTunnel.appex/Info.plist")
+    var appexID = ""
+    if let info, let d = NSDictionary(contentsOf: info), let id = d["CFBundleIdentifier"] as? String {
+      appexID = id
+    }
+    return ["app": Bundle.main.bundleIdentifier ?? "",
+            "appex": appexID,
+            "appexExists": info.map { FileManager.default.fileExists(atPath: $0.path) } ?? false]
+  }
+
   private func startVpn(_ args: [String: Any], _ result: @escaping FlutterResult) {
     let server = args["server"] as? String ?? ""
     let password = args["password"] as? String ?? ""
@@ -137,7 +165,7 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     ]
     let mgr = manager ?? NETunnelProviderManager()
     let proto = NETunnelProviderProtocol()
-    proto.providerBundleIdentifier = (Bundle.main.bundleIdentifier ?? "com.marmotrs.app") + ".tunnel"
+    proto.providerBundleIdentifier = appexBundleID
     proto.serverAddress = "Marmot"
     proto.providerConfiguration = cfg
     mgr.protocolConfiguration = proto

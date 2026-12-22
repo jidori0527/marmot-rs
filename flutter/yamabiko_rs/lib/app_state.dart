@@ -1886,6 +1886,10 @@ class AppState extends ChangeNotifier {
       _diag('start server=$server paths=${effectivePaths(node)} '
           'sni=${node.sni} domestic=${domestic == 'none' ? '' : domestic} '
           'lanes=${lanesWire.isEmpty ? 0 : lanesWire.split('\n').length}');
+      try {
+        final bi = await _ch.invokeMethod<dynamic>('bundleInfo');
+        _diag('bundle $bi');
+      } catch (_) {}
       final ok = await _ch.invokeMethod<bool>('startVpn', {
         'server': server,
         'password': node.password,
