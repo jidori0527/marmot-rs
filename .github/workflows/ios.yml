@@ -38,9 +38,8 @@ jobs:
           cd ios
           xcodebuild -project MarmotRS.xcodeproj -target MarmotTunnel -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/ext" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" -quiet
-          find "$RUNNER_TEMP/ext" -name '*.appex' -maxdepth 8 -print
+          find ios -name '*.appex' -maxdepth 8 -print
       - name: Flutter iOS build
         run: |
           cd flutter/yamabiko_rs
@@ -49,7 +48,7 @@ jobs:
       - name: Embed tunnel extension and package IPA
         run: |
           APP="flutter/yamabiko_rs/build/ios/iphoneos/Runner.app"
-          APPEX=$(find "$RUNNER_TEMP/ext" -name 'MarmotTunnel.appex' | head -1)
+          APPEX=$(find ios -name 'MarmotTunnel.appex' | head -1)
           echo "APP=$APP APPEX=$APPEX"
           test -d "$APP"
           test -d "$APPEX"

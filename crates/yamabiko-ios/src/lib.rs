@@ -219,7 +219,7 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
             let loss = if st.loss.is_finite() && st.loss > 0.0 { st.loss * 100.0 } else { 0.0 };
             let bw = if st.bandwidth.is_finite() && st.bandwidth > 0.0 { st.bandwidth / 1e6 } else { 0.0 };
             let j = format!(
-                "{{\"tun_in\":{},\"tun_out\":{},\"flows\":{},\"directs\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"rtt_ms\":{:.1},\"loss_pct\":{:.2},\"btlbw_mbps\":{:.2},\"paths\":{},\"lanes\":{},\"dns\":{},\"dns_decisions\":{}}}",
+                "{{\"up\":true,\"session\":\"ios\",\"tun_in\":{},\"tun_out\":{},\"flows\":{},\"directs\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"rtt_ms\":{:.1},\"loss_pct\":{:.2},\"btlbw_mbps\":{:.2},\"paths\":{},\"lanes\":{},\"dns\":{},\"dns_decisions\":{},\"err\":\"\"}}",
                 tun_in, tun_out, net.flows(), net.directs(), sfx, sfrx,
                 tunnel.sent, tunnel.recv,
                 st.srtt.as_secs_f64() * 1000.0, loss, bw,
