@@ -34,14 +34,16 @@ fn tail(n: usize, k: usize, q: f64) -> f64 {
 }
 
 /// `k` or more of `n` is less likely than `LOSS_ALARM` under chance `q`.
-/// A count on the usual side of `n*q` is not, and is answered at once.
+/// A count on the usual side of `n*q`, or within two standard deviations of
+/// it, is not, and is answered at once (tsubasa 310.34).
 pub fn too_many(n: usize, k: usize, q: f64) -> bool {
-    (k as f64) > (n as f64) * q && tail(n, k, q) < LOSS_ALARM
+    let d = k as f64 - n as f64 * q;
+    d > 0.0 && d * d > 4.0 * n as f64 * q * (1.0 - q) && tail(n, k, q) < LOSS_ALARM
 }
 
 /// `k` or fewer of `n` is less likely than `LOSS_ALARM` under chance `q`.
 pub fn too_few(n: usize, k: usize, q: f64) -> bool {
-    (k as f64) < (n as f64) * q && tail(n, n - k, 1.0 - q) < LOSS_ALARM
+    too_many(n, n - k, 1.0 - q)
 }
 
 /// The chance that, of `n1` and `n2` things of which `k1` and `k2` happened,

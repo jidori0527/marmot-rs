@@ -1407,11 +1407,12 @@ class AppState extends ChangeNotifier {
   /// Switch the active node without tearing down the VpnService/TUN: the
   /// Android service restarts the Rust core on the same fd. Existing TCP
   /// streams are reset by the new session, but the system VPN stays up.
-  Future<void> hotSwitch() async {
+  Future<void> hotSwitch({bool reportFailure = true, String? serverOverride}) async {
     if (busy || !isConnected) return;
     final node = activeNode;
     if (node == null || node.server.isEmpty || node.password.isEmpty) return;
-    final baseServer = NodeConfig.normalizeServer(node.dialServer);
+    final baseServer =
+        serverOverride ?? NodeConfig.normalizeServer(node.dialServer);
     if (baseServer == null) return;
     busy = true;
     connecting = true;
@@ -1486,6 +1487,7 @@ class AppState extends ChangeNotifier {
               // never got to finish its 20 s handshake.
               if (st.err.isNotEmpty && !_isTransientStatsError(st.err)) {
                 lastError = st.err;
+                break;
               }
               if (vs == 'disconnected' || vs == 'invalid') break;
               // On iOS the provider can be connected while provider messages
@@ -1520,8 +1522,10 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
       if (pendingError != null) {
         _lastReportedError = pendingError;
-        await _reportAutomatic('connect-error', pendingError,
-            logsOverride: pendingDiag);
+        if (reportFailure) {
+          await _reportAutomatic('connect-error', pendingError,
+              logsOverride: pendingDiag);
+        }
       }
     } on PlatformException catch (e) {
       lastError = e.message ?? e.code;
@@ -1923,8 +1927,31 @@ class AppState extends ChangeNotifier {
     if (isConnected) {
       switchingTo = activeNode?.name ?? '';
       notifyListeners();
+      // Probe the target while the current tunnel still runs: a node that
+      // does not answer must not kill a working connection or spin 24 s.
+      var reachable = false;
+      var probedServer = '';
+      final target = activeNode;
       try {
-        await hotSwitch();
+        probedServer = NodeConfig.normalizeServer(target?.dialServer ?? '') ?? '';
+        final ms = await _ch.invokeMethod<int>('probe', {
+          'server': probedServer,
+          'password': target?.password ?? '',
+          'sni': (target?.sni ?? '').isEmpty ? 'www.cloudflare.com' : target!.sni,
+        });
+        reachable = (ms ?? -1) > 0;
+      } catch (_) {}
+      if (!reachable) {
+        activeNodeId = previous;
+        await _persistNodes();
+        switchingTo = '';
+        lastError = '目标节点无应答，未切换（当前连接保持）';
+        _diag('switch preflight failed: ${target?.server ?? ''} no answer; keeping previous node');
+        notifyListeners();
+        return;
+      }
+      try {
+        await hotSwitch(reportFailure: false, serverOverride: probedServer);
         // A dead or unreachable node must not leave the VPN disconnected:
         // fall back to the node that was working before this switch.
         if (!running && previous.isNotEmpty && previous != id) {
@@ -2066,6 +2093,7 @@ class AppState extends ChangeNotifier {
               // never got to finish its 20 s handshake.
               if (st.err.isNotEmpty && !_isTransientStatsError(st.err)) {
                 lastError = st.err;
+                break;
               }
               if (vs == 'disconnected' || vs == 'invalid') break;
               // On iOS the provider can be connected while provider messages

@@ -321,14 +321,16 @@ fn collect_rules(rules_text: &str) -> String {
 fn scan_adjacent_port(server: &str, psk: [u8; 32], sni: &str) -> Option<String> {
     let i = server.rfind(':')?;
     let base: u16 = server[i + 1..].parse().ok()?;
-    if !(15300..=15307).contains(&base) {
+    let candidate_ports: Vec<u16> = if (15000..=15999).contains(&base) {
+        (15300..=15307).filter(|p| *p != base).collect()
+    } else {
         return None;
-    }
+    };
     let host = &server[..i];
     let results: Vec<(u64, String)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = (1..=7)
-            .filter_map(|off| {
-                let port = base.saturating_add(off);
+        let handles: Vec<_> = candidate_ports
+            .into_iter()
+            .filter_map(|port| {
                 let candidate = format!("{host}:{port}");
                 Some(scope.spawn(move || {
                     match tsubasa_core::probe::look_rtt(
@@ -436,7 +438,7 @@ fn run_tun(
             last_err = format!("connect: {e}");
             break;
         }
-        let wait = if attempt == 0 { 8 } else { 10 };
+        let wait = if attempt == 0 { 6 } else { 8 };
         match Tunnel::connect_look_paths(sock, psk, sni, Duration::from_secs(wait), paths) {
             Ok(t) => {
                 tunnel = Some(t);
@@ -458,7 +460,7 @@ fn run_tun(
                                     fs,
                                     psk,
                                     sni,
-                                    Duration::from_secs(10),
+                                    Duration::from_secs(4),
                                     1,
                                 ) {
                                     Ok(t) => {
@@ -489,7 +491,12 @@ fn run_tun(
         Some(t) => t,
         None => {
             log(&format!("handshake: {last_err}"));
-            set_err(format!("handshake: {last_err}"));
+            let hint = if last_err.contains("no answer") {
+                "（无应答：节点可能仍是 310 之前的 wire 1 版本，或端口被屏蔽；把节点升级到 310.34）"
+            } else {
+                ""
+            };
+            set_err(format!("handshake: {last_err}{hint}"));
             return;
         }
     };
@@ -1380,6 +1387,7 @@ mod jni_api {
         if let Some(j) = h.join.take() {
             let _ = j.join();
         }
+        reset_stats();
     }
 }
 
