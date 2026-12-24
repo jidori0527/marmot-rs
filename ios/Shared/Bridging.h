@@ -23,5 +23,7 @@ const char *ym_flows(void);
 const char *ym_decisions(void);
 const char *ym_hosts(void);
 const char *ym_apps(void);
+const char *ym_fetch(const char *addr, const char *request, int32_t max_bytes,
+                     int32_t timeout_ms, const char *tls_host);
 const char *ym_derive_psk(const char *password);
 int32_t ym_running(void);

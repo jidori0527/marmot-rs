@@ -88,8 +88,7 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     case "takeCrashLog": result("")
     case "listApps": result([])
     case "setForeground": result(nil)
-    case "fetch":
-      result(FlutterError(code: "fetch", message: "fetch is Android-only", details: nil))
+    case "fetch": fetch(args, result)
     case "downloadApk": result(false)
     case "openUrl":
       if let s = args["url"] as? String, let u = URL(string: s) {
@@ -391,6 +390,29 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
         }
       }
       DispatchQueue.main.async { result(Int(ms)) }
+    }
+  }
+
+  private func fetch(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    let addr = args["addr"] as? String ?? ""
+    let request = args["request"] as? String ?? ""
+    let maxBytes = args["maxBytes"] as? Int ?? (1 << 20)
+    let timeoutMs = args["timeoutMs"] as? Int ?? 30000
+    let tlsHost = args["tlsHost"] as? String ?? ""
+    if addr.isEmpty || request.isEmpty {
+      result("{\"ok\":false,\"error\":\"bad fetch request\"}")
+      return
+    }
+    DispatchQueue.global(qos: .utility).async {
+      let out: String = addr.withCString { az in
+        request.withCString { rz in
+          tlsHost.withCString { tz in
+            String(cString: ym_fetch(az, rz, Int32(clamping: maxBytes),
+                                     Int32(clamping: timeoutMs), tz))
+          }
+        }
+      }
+      DispatchQueue.main.async { result(out) }
     }
   }
 

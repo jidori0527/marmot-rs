@@ -9,10 +9,11 @@ use std::ffi::{CStr, CString};
 use std::net::UdpSocket;
 use std::os::raw::c_char;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use tsubasa_core::fetch::{self, FetchDrive};
 use tsubasa_core::names;
 use tsubasa_core::netstack::{NetStack, RouteCfg};
 use tsubasa_core::probe;
@@ -46,6 +47,7 @@ thread_local! {
     static DECISIONS_C: RefCell<CString> = RefCell::new(CString::new("").unwrap());
     static HOSTS_C: RefCell<CString> = RefCell::new(CString::new("").unwrap());
     static APPS_C: RefCell<CString> = RefCell::new(CString::new("").unwrap());
+    static FETCH_C: RefCell<CString> = RefCell::new(CString::new("").unwrap());
 }
 
 /// Hand a string to Swift without a dangling pointer: each thread keeps its
@@ -265,6 +267,7 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
     };
     let mut tokens: Vec<u32> = vec![token];
     for i in 0..lane_tunnels.len() { tokens.push(token.wrapping_add((i + 1) as u32)); }
+    let mut fetch_job: Option<FetchDrive> = None;
 
     READY.store(1, Ordering::SeqCst);
     let mut tun_in = 0u64; let mut tun_out = 0u64; let mut sfx = 0u64; let mut sfrx = 0u64;
@@ -274,6 +277,14 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
     let mut tcp_in = 0u64; let v6_skipped = 0u64;
     let mut last = Instant::now();
     while !STOP.load(Ordering::Relaxed) {
+        if fetch_job.is_none() {
+            if let Ok(mut q) = fetch::QUEUE.lock() {
+                if !q.is_empty() {
+                    let j = q.remove(0);
+                    fetch_job = Some(FetchDrive::new(j, Instant::now()));
+                }
+            }
+        }
         let mut batch = Vec::new();
         if let Ok(mut q) = in_q().lock() {
             let mut popped = 0usize;
@@ -377,6 +388,33 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
             rx_bytes += ip.len() as u64;
             outbound.push(ip);
         }
+
+        // Speed-test / HTTP fetch work rides conns[0] exactly like the
+        // Android tunnel loop. The requester blocks on its own thread; this
+        // engine thread only advances the state machine each turn.
+        let mut fetch_done: Option<String> = None;
+        if let Some(f) = fetch_job.as_mut() {
+            did_work = true;
+            let now = Instant::now();
+            fetch_done = f.step(&mut conns[0], now);
+        }
+        if fetch_job.is_some() {
+            let now = Instant::now();
+            conns[0].on_timers(now);
+            conns[0].send_all(now);
+            for p in conns[0].take_out() {
+                sfx += 1;
+                sfx_bytes += p.len() as u64;
+                if let Err(e) = tunnel.send_stream(tokens[0], &p) {
+                    log(&format!("fetch send_stream: {e}"));
+                }
+            }
+        }
+        if let Some(json) = fetch_done {
+            if let Some(f) = fetch_job.take() {
+                f.job.deliver(json);
+            }
+        }
         if !outbound.is_empty() {
             if let Ok(mut q) = out_q().lock() {
                 q.extend(outbound);
@@ -436,6 +474,9 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
                             tokens[i] = token.wrapping_add(i as u32);
                         }
                         for c in conns.iter_mut() { *c = make_conn(); }
+                        if let Some(f) = fetch_job.take() {
+                            f.job.deliver("{\"ok\":false,\"error\":\"session reset\"}".to_string());
+                        }
                         log("stream layer and netstack reset after long silence");
                     }
                     for c in conns.iter_mut() { c.ping(); }
@@ -448,6 +489,10 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
         thread::sleep(Duration::from_micros(if did_work { 250 } else { 1000 }));
     }
     log("stopped");
+    if let Some(f) = fetch_job.take() {
+        f.job.deliver("{\"ok\":false,\"error\":\"tunnel stopped\"}".to_string());
+    }
+    fetch::fail_queue("tunnel stopped");
     READY.store(0, Ordering::SeqCst);
 }
 
@@ -628,6 +673,38 @@ pub extern "C" fn ym_apps() -> *const c_char {
     let text = apps_json().lock().map(|g| g.clone()).unwrap_or_default();
     let owned = if text.is_empty() { "[]".to_string() } else { text };
     tls_c(&APPS_C, &owned)
+}
+
+#[no_mangle]
+pub extern "C" fn ym_fetch(
+    addr: *const c_char,
+    request: *const c_char,
+    max_bytes: i32,
+    timeout_ms: i32,
+    tls_host: *const c_char,
+) -> *const c_char {
+    if READY.load(Ordering::SeqCst) != 1 {
+        let out = "{\"ok\":false,\"error\":\"tunnel not running\"}";
+        return tls_c(&FETCH_C, out);
+    }
+    let addr = cstr(addr);
+    let request = cstr(request);
+    let tls_host = cstr(tls_host);
+    if addr.is_empty() || request.is_empty() {
+        return tls_c(&FETCH_C, "{\"ok\":false,\"error\":\"bad fetch request\"}");
+    }
+    let mb = if max_bytes <= 0 { 1 << 20 } else { max_bytes as usize };
+    let to = if timeout_ms <= 0 { 30_000 } else { timeout_ms as u64 };
+    let job = Arc::new(fetch::FetchJob::new(
+        addr,
+        request.into_bytes(),
+        mb,
+        to,
+        if tls_host.is_empty() { None } else { Some(tls_host) },
+    ));
+    fetch::submit(job.clone());
+    let json = job.wait(to + 4_000);
+    tls_c(&FETCH_C, &json)
 }
 
 #[no_mangle]

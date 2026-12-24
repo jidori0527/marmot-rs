@@ -765,9 +765,11 @@ dependencies = [
  "rand",
  "rand_core",
  "ring",
+ "rustls",
  "sha2",
  "smoltcp",
  "thiserror 1.0.69",
+ "webpki-roots 0.26.11",
  "x25519-dalek",
 ]
 

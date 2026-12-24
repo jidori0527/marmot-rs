@@ -1,8 +1,8 @@
 # 功能对照（当前基线）
 
 > 2026-12-24 更新：下面的历史表格记录 0.10.0 时期的能力，**不代表当前 main**。
-> 当前版本以 Android `v0.19.14`、iOS `v0.20.14` 为基础，本轮修复了 iOS 原始 UDP/IPv6 转发、iOS 统计字段与 probe、DNS 异步缓存/合并、多路径后台加入与健康调度、Android TUN 写队列/调度、以及首页/节点/更新 UI。
-> 仍未覆盖：iOS 下载测速 `fetch`、iOS 应用内更新（现改为打开 Releases 页）、iOS 分应用代理/崩溃日志读取、通道运行中独立切换、完整历史流量时间范围/直连候选、通用 TCP/TLS 传输选择。
+> 当前版本以 Android `v0.19.14`、iOS `v0.20.14` 为基础，本轮修复了 iOS 原始 UDP/IPv6 转发、iOS 统计字段与 probe、iOS 下载测速共享核心、DNS 异步缓存/合并、多路径后台加入与健康调度、Android TUN 写队列/调度、以及首页/节点/更新 UI。
+> 仍未覆盖：iOS 应用内安装更新（现改为打开 Releases 页）、iOS 分应用代理/崩溃日志读取、通道运行中独立切换、完整历史流量时间范围/直连候选、通用 TCP/TLS 传输选择。
 > 核对源码：`crates/tsubasa-core/src/{names,netstack,tunnel}.rs`、`crates/yamabiko-ios/src/lib.rs`、`crates/yamabiko-android/src/lib.rs`、`flutter/yamabiko_rs/lib/{app_state,run_page,nodes_page}.dart`。
 
 # 历史对照：trial 2.9.26 → yamabiko-rs 0.10.0

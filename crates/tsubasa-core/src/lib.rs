@@ -5,6 +5,7 @@
 pub mod chnroute;
 pub mod countries;
 pub mod crypto;
+pub mod fetch;
 pub mod direct;
 pub mod frame;
 pub mod hybrid;
