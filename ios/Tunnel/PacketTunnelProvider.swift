@@ -5,6 +5,7 @@ import os
 final class PacketTunnelProvider: NEPacketTunnelProvider {
   private let log = Logger(subsystem: "marmot", category: "tunnel")
   private var reading = false
+  private var autoReport = true
   private var relay: LocalTlsRelay?
   private var outTimer: DispatchSourceTimer?
   private var watchTimer: DispatchSourceTimer?
@@ -40,6 +41,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     let domestic = (conf[Shared.domesticKey] as? String) ?? "cn"
     let lanes = (conf[Shared.lanesKey] as? String) ?? ""
     let paths = (conf["paths"] as? Int) ?? 1
+    self.autoReport = conf["autoReport"] as? Bool ?? true
     self.note("cfg psk=\(password.hasPrefix("psk:")) server=\(server) paths=\(paths) lanes=\(lanes.isEmpty ? 0 : lanes.components(separatedBy: "\n").filter { !$0.isEmpty }.count) rules=\(rules.count)")
     // Install the tunnel settings first, then start the blocking core on a
     // background queue. This matches the working Packet Tunnel lifecycle:
@@ -69,7 +71,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
           completionHandler(NSError(domain: "marmot", code: 2, userInfo: [NSLocalizedDescriptionKey: why]))
           return
         }
-        let ready = ym_wait_ready(20000)
+        let ready = ym_wait_ready(26000)
         self.note("wait_ready=\(ready)")
         if ready != 1 {
           let why = ready == 0 ? "连接超时" : String(cString: ym_error())
@@ -135,19 +137,26 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
   private func startOutLoop() {
     let timer = DispatchSource.makeTimerSource(queue: outQueue)
-    timer.schedule(deadline: .now(), repeating: .milliseconds(15))
+    // Drain a deep batch every 5 ms instead of 64 packets every 15 ms. At
+    // 1400-byte MTU the old cap was ~47.8 Mbit/s; 256 packets keeps bursts
+    // moving without making the timer wake 500 times per second.
+    timer.schedule(deadline: .now(), repeating: .milliseconds(5))
     timer.setEventHandler { [weak self] in
       guard let self, self.reading else { return }
       let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 65535)
       defer { buf.deallocate() }
       var packets: [Data] = []
-      for _ in 0..<64 {
+      var protocols: [NSNumber] = []
+      for _ in 0..<256 {
         let n = ym_take(buf, 65535)
         if n <= 0 { break }
-        packets.append(Data(bytes: buf, count: Int(n)))
+        let packet = Data(bytes: buf, count: Int(n))
+        packets.append(packet)
+        let version = packet.first.map { $0 >> 4 } ?? 4
+        protocols.append(NSNumber(value: version == 6 ? AF_INET6 : AF_INET))
       }
       if !packets.isEmpty {
-        self.packetFlow.writePackets(packets, withProtocols: Array(repeating: NSNumber(value: AF_INET), count: packets.count))
+        self.packetFlow.writePackets(packets, withProtocols: protocols)
       }
     }
     timer.resume()
@@ -167,6 +176,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       let out = s.isEmpty
         ? "{\"up\":false,\"err\":\"核心尚未启动（\(self.traceSummary())）\"}" : s
       SharedStore.write("stats.json", out)
+      SharedStore.write("flows.json", String(cString: ym_flows()))
+      SharedStore.write("decisions.json", String(cString: ym_decisions()))
+      SharedStore.write("hosts.json", String(cString: ym_hosts()))
+      SharedStore.write("apps.json", String(cString: ym_apps()))
       let core = String(cString: ym_logs())
       if !core.isEmpty { SharedStore.write("core.log", core) }
     }
@@ -211,6 +224,11 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
   override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
     guard let text = String(data: messageData, encoding: .utf8) else { completionHandler?(nil); return }
+    if text.hasPrefix("setAutoReport:") {
+      self.autoReport = text.hasSuffix("1")
+      completionHandler?(Data("ok".utf8))
+      return
+    }
     switch text {
     case "stats":
       let s = String(cString: ym_stats())
@@ -225,7 +243,14 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       let all = [t, core].filter { !$0.isEmpty }.joined(separator: "\n")
       SharedStore.write("tunnel.log", all)
       completionHandler?(Data(all.utf8))
-    case "flows", "decisions", "hosts", "appTraffic": completionHandler?(Data("[]".utf8))
+    case "flows":
+      let out = String(cString: ym_flows()); SharedStore.write("flows.json", out); completionHandler?(Data(out.utf8))
+    case "decisions":
+      let out = String(cString: ym_decisions()); SharedStore.write("decisions.json", out); completionHandler?(Data(out.utf8))
+    case "hosts":
+      let out = String(cString: ym_hosts()); SharedStore.write("hosts.json", out); completionHandler?(Data(out.utf8))
+    case "appTraffic":
+      let out = String(cString: ym_apps()); SharedStore.write("apps.json", out); completionHandler?(Data(out.utf8))
     default: completionHandler?(nil)
     }
   }
@@ -240,6 +265,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   /// Upload from the extension itself. sendProviderMessage only works while the
   /// extension is alive; this catches failures and system-initiated stops.
   private func upload(_ message: String, extra: String = "") {
+    guard autoReport else { return }
     let body = traceText() + (extra.isEmpty ? "" : "\n-- core --\n" + extra)
     let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
     let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"

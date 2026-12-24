@@ -3,6 +3,7 @@
 //! with the fd the VpnService built and the server settings; the loop runs
 //! on its own thread until `nativeStop`.
 
+use std::collections::VecDeque;
 use std::net::UdpSocket;
 use std::os::fd::RawFd;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -396,6 +397,48 @@ fn bind_udp_for(target: &str) -> std::io::Result<UdpSocket> {
     }
 }
 
+/// Queue a packet for the TUN when a non-blocking write is short or gets
+/// EAGAIN. A full queue drops the newest packet rather than growing without
+/// bound; once POLLOUT is reported, `flush_tun` drains in order.
+fn tun_write(fd: RawFd, pending: &mut VecDeque<Vec<u8>>, data: &[u8]) {
+    if !pending.is_empty() {
+        if pending.len() < 512 { pending.push_back(data.to_vec()); }
+        return;
+    }
+    let n = unsafe { libc::write(fd, data.as_ptr() as *const libc::c_void, data.len()) };
+    if n >= 0 && n as usize == data.len() {
+        return;
+    }
+    if n > 0 {
+        pending.push_back(data[n as usize..].to_vec());
+        return;
+    }
+    let err = std::io::Error::last_os_error();
+    if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) {
+        pending.push_back(data.to_vec());
+    }
+}
+
+fn flush_tun(fd: RawFd, pending: &mut VecDeque<Vec<u8>>) {
+    while let Some(front) = pending.front() {
+        let n = unsafe { libc::write(fd, front.as_ptr() as *const libc::c_void, front.len()) };
+        if n > 0 {
+            let done = n as usize;
+            if done >= front.len() {
+                pending.pop_front();
+            } else if let Some(f) = pending.front_mut() {
+                f.drain(..done);
+            }
+            continue;
+        }
+        let err = std::io::Error::last_os_error();
+        if matches!(err.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) {
+            break;
+        }
+        pending.pop_front();
+    }
+}
+
 fn run_tun(
     fd: RawFd,
     server: &str,
@@ -627,6 +670,7 @@ fn run_tun(
     };
     log(&route_msg);
     let mut fetch_job: Option<fetch::FetchDrive> = None;
+    let mut tun_pending: VecDeque<Vec<u8>> = VecDeque::new();
 
     let mut buf = [0u8; 4096];
     // Drain the adapter in batches. One read per poll round was the old
@@ -690,15 +734,28 @@ fn run_tun(
                 }
             }
         }
-        let wait_ms = if net.flows() > 0 || fetch_job.is_some() {
+        let mut wait_ms = if net.flows() > 0 || fetch_job.is_some() || dns_desk.has_pending() {
             10
         } else {
             1000
         };
+        // Wake for the stream layer's next timer instead of rounding up to a
+        // fixed 10 ms tick; this trims retransmit and pacing latency.
+        let dl_now = StdInstant::now();
+        for c in conns.iter_mut() {
+            if let Some(dl) = c.next_deadline(dl_now) {
+                let due = dl.saturating_duration_since(dl_now).as_millis().min(1000) as i32;
+                wait_ms = wait_ms.min(due.max(1));
+            }
+        }
         let mut fds: Vec<libc::pollfd> = Vec::with_capacity(1 + tunnel.path_count());
+        let mut tun_events = libc::POLLIN;
+        if !tun_pending.is_empty() {
+            tun_events |= libc::POLLOUT;
+        }
         fds.push(libc::pollfd {
             fd,
-            events: libc::POLLIN,
+            events: tun_events,
             revents: 0,
         });
         for sfd in tunnel.raw_fds() {
@@ -714,6 +771,9 @@ fn run_tun(
                 continue;
             }
             break;
+        }
+        if fds[0].revents & libc::POLLOUT != 0 && !tun_pending.is_empty() {
+            flush_tun(fd, &mut tun_pending);
         }
         if fds[0].revents & libc::POLLIN != 0 {
             let mut tun_gone = false;
@@ -747,18 +807,20 @@ fn run_tun(
                         raw = true;
                     }
                     if raw {
-                        if let Some(resp) = dns_desk.intercept(p) {
-                            out_pkts += 1;
-                            rx_bytes += resp.len() as u64;
-                            raw_rx_bytes += resp.len() as u64;
-                            unsafe {
-                                let _ = libc::write(fd, resp.as_ptr() as *const libc::c_void, resp.len());
+                        match dns_desk.intercept_async(p) {
+                            names::Intercept::Reply(resp) => {
+                                out_pkts += 1;
+                                rx_bytes += resp.len() as u64;
+                                raw_rx_bytes += resp.len() as u64;
+                                tun_write(fd, &mut tun_pending, &resp);
                             }
-                        } else {
-                            in_pkts += 1;
-                            raw_tx_bytes += p.len() as u64;
-                            if let Err(e) = tunnel.send_ip(p) {
-                                log(&format!("send_ip: {e}"));
+                            names::Intercept::Pending => {}
+                            names::Intercept::Pass => {
+                                in_pkts += 1;
+                                raw_tx_bytes += p.len() as u64;
+                                if let Err(e) = tunnel.send_ip(p) {
+                                    log(&format!("send_ip: {e}"));
+                                }
                             }
                         }
                     }
@@ -780,14 +842,37 @@ fn run_tun(
             }
         }
 
+        // Finish any domestic DNS lookups without waiting inside the TUN read.
+        // Replies go back to the app; failures become normal tunnel packets.
+        let mut dns_changed = false;
+        for item in dns_desk.poll_async() {
+            dns_changed = true;
+            match item {
+                names::DnsPoll::Reply(resp) => {
+                    out_pkts += 1;
+                    rx_bytes += resp.len() as u64;
+                    raw_rx_bytes += resp.len() as u64;
+                    tun_write(fd, &mut tun_pending, &resp);
+                }
+                names::DnsPoll::Forward(pkt) => {
+                    in_pkts += 1;
+                    raw_tx_bytes += pkt.len() as u64;
+                    if let Err(e) = tunnel.send_ip(&pkt) {
+                        log(&format!("dns fallback send_ip: {e}"));
+                    }
+                }
+            }
+        }
+        if dns_changed {
+            net.set_ip_rules(dns_desk.answer_routes().clone());
+        }
+
         // smoltcp: answer the app, take what it wrote, hand it to the streams.
         let now = StdInstant::now();
         for ip in net.poll(now, &mut conns) {
             out_pkts += 1;
             rx_bytes += ip.len() as u64;
-            unsafe {
-                let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
-            }
+            tun_write(fd, &mut tun_pending, &ip);
         }
 
         // Stream layer turn: timers, sends, and the wire.
@@ -810,9 +895,7 @@ fn run_tun(
                 rx_bytes += ip.len() as u64;
                 raw_rx_bytes += ip.len() as u64;
                 net.note_udp_in(&ip);
-                unsafe {
-                    let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
-                }
+                tun_write(fd, &mut tun_pending, &ip);
             }
             for (t, data) in streams {
                 if t == token {
@@ -835,9 +918,7 @@ fn run_tun(
             for ip in net.poll(now, &mut conns) {
                 out_pkts += 1;
                 rx_bytes += ip.len() as u64;
-                unsafe {
-                    let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
-                }
+                tun_write(fd, &mut tun_pending, &ip);
             }
         }
         // Lane sessions: poll each lane's UDP socket and stream relay.
@@ -848,9 +929,7 @@ fn run_tun(
                 rx_bytes += ip.len() as u64;
                 raw_rx_bytes += ip.len() as u64;
                 net.note_udp_in(&ip);
-                unsafe {
-                    let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
-                }
+                tun_write(fd, &mut tun_pending, &ip);
             }
             for (t, data) in streams {
                 if t == tokens[li + 1] {
@@ -872,9 +951,7 @@ fn run_tun(
             for ip in net.poll(now, &mut conns) {
                 out_pkts += 1;
                 rx_bytes += ip.len() as u64;
-                unsafe {
-                    let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
-                }
+                tun_write(fd, &mut tun_pending, &ip);
             }
         }
         // A fetch job (speed test) rides the same streams as the flows.
@@ -897,9 +974,7 @@ fn run_tun(
             for ip in net.poll(now, &mut conns) {
                 out_pkts += 1;
                 rx_bytes += ip.len() as u64;
-                unsafe {
-                    let _ = libc::write(fd, ip.as_ptr() as *const libc::c_void, ip.len());
-                }
+                tun_write(fd, &mut tun_pending, &ip);
             }
             if let Some(json) = fetch_done {
                 if let Some(f) = fetch_job.take() {

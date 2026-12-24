@@ -22,6 +22,8 @@ import NetworkExtension
 final class YamabikoBridge: NSObject, FlutterPlugin {
   private var manager: NETunnelProviderManager?
   private var observer: NSObjectProtocol?
+  private let pskLock = NSLock()
+  private var pskCache: [String: String] = [:]
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(name: "yamabiko_rs", binaryMessenger: registrar.messenger())
@@ -73,12 +75,11 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     case "hosts": send("hosts", result)
     case "appTraffic": send("appTraffic", result)
     case "probeName": probeName(args["host"] as? String ?? "", result)
-    case "tryName": result("{}")
-    case "probe": result(-1)
-    case "countries": result(["cn", "jp", "us", "sg", "hk", "tw", "de", "gb"])
-    case "domesticInfo":
-      let cc = args["cc"] as? String ?? "cn"
-      result("{\"cc\":\"\(cc)\",\"count\":0}")
+    case "setAutoReport": setAutoReport(args, result)
+    case "tryName": tryName(args, result)
+    case "probe": probe(args, result)
+    case "countries": result(String(cString: ym_countries()))
+    case "domesticInfo": domesticInfo(args["cc"] as? String ?? "cn", result)
     case "chnrouteInfo": result("{\"date\":\"embedded\",\"count\":0}")
     case "deviceProfile":
       result(["cores": ProcessInfo.processInfo.processorCount,
@@ -101,8 +102,13 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
 
   private func derivePsk(_ password: String) -> String {
     if password.isEmpty { return "" }
+    pskLock.lock()
+    defer { pskLock.unlock() }
+    if let cached = pskCache[password] { return cached }
     let key = String(cString: ym_derive_psk(password))
-    return key.isEmpty ? password : "psk:" + key
+    let out = key.isEmpty ? password : "psk:" + key
+    pskCache[password] = out
+    return out
   }
 
   /// Lanes are `name<US>server<US>password<US>sni<US>paths`, one per line.
@@ -117,6 +123,29 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
       }
       return fields.joined(separator: "\u{1F}")
     }.joined(separator: "\n")
+  }
+
+  private func prepareRules(_ rules: String) -> String {
+    if rules.isEmpty { return rules }
+    var out: [String] = []
+    var index = 0
+    for line in rules.components(separatedBy: "\n") {
+      let trimmed = line.trimmingCharacters(in: .whitespaces)
+      if trimmed.hasPrefix("@") {
+        let path = String(trimmed.dropFirst())
+        if let content = try? String(contentsOfFile: path, encoding: .utf8) {
+          index += 1
+          let name = "rules-pack-\(index).txt"
+          SharedStore.write(name, content)
+          if let url = SharedStore.file(name) {
+            out.append("@\(url.path)")
+            continue
+          }
+        }
+      }
+      out.append(line)
+    }
+    return out.joined(separator: "\n")
   }
 
   /// After re-signing with a single-app profile, some signing tools rewrite
@@ -162,9 +191,10 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
       // extension, as upstream iOS does with MobilePrimeKeys.
       "password": derivePsk(password),
       "sni": args["sni"] as? String ?? "www.cloudflare.com",
-      "rules": args["rules"] as? String ?? "",
+      "rules": prepareRules(args["rules"] as? String ?? ""),
       "lanes": encodeLanes(lanesText),
       "paths": args["paths"] as? Int ?? 1,
+      "autoReport": args["autoReport"] as? Bool ?? true,
       "domestic": split == "global" ? "" : (args["domestic"] as? String ?? "cn"),
     ]
     let mgr = manager ?? NETunnelProviderManager()
@@ -271,6 +301,12 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
       let core = SharedStore.read("core.log")
       return [trace, core].filter { !$0.isEmpty }.joined(separator: "\n-- core --\n")
     }
+    let files = ["flows": "flows.json", "decisions": "decisions.json",
+                 "hosts": "hosts.json", "appTraffic": "apps.json"]
+    if let name = files[method] {
+      let text = SharedStore.read(name)
+      return text.isEmpty ? "[]" : text
+    }
     return ""
   }
 
@@ -327,26 +363,53 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
   private func probeName(_ host: String, _ result: @escaping FlutterResult) {
     let h = host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if h.isEmpty { result("{\"ok\":false,\"error\":\"empty\"}"); return }
-    let encoded = h.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? h
-    guard let url = URL(string: "https://dns.alidns.com/resolve?name=\(encoded)&type=A") else {
-      result("{\"ok\":false,\"error\":\"url\"}"); return
+    DispatchQueue.global(qos: .utility).async {
+      let out: String = h.withCString { p in String(cString: ym_probe_name(p)) }
+      DispatchQueue.main.async { result(out) }
     }
-    URLSession.shared.dataTask(with: url) { data, _, _ in
-      guard let data, let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-        DispatchQueue.main.async { result("{\"name\":\"\(h)\",\"ok\":false,\"error\":\"no-answer\"}") }
-        return
-      }
-      var addrs: [String] = []
-      if let ans = obj["Answer"] as? [[String: Any]] {
-        for a in ans {
-          if let d = a["data"] as? String, a["type"] as? Int == 1 { addrs.append(d) }
+  }
+
+  private func tryName(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    let rules = args["rules"] as? String ?? ""
+    let host = args["host"] as? String ?? ""
+    let out: String = rules.withCString { rz in
+      host.withCString { hz in String(cString: ym_try_name(rz, hz)) }
+    }
+    result(out)
+  }
+
+  private func probe(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    let server = args["server"] as? String ?? ""
+    let password = args["password"] as? String ?? ""
+    let sni = args["sni"] as? String ?? "www.cloudflare.com"
+    if server.isEmpty || password.isEmpty { result(-1); return }
+    let derived = derivePsk(password)
+    DispatchQueue.global(qos: .utility).async {
+      let ms: Int32 = server.withCString { s in
+        derived.withCString { p in
+          sni.withCString { n in ym_probe(s, p, n) }
         }
       }
-      let ok = (obj["Status"] as? Int) == 0 && !addrs.isEmpty
-      let list = addrs.map { "\"\($0)\"" }.joined(separator: ",")
-      DispatchQueue.main.async {
-        result("{\"name\":\"\(h)\",\"ok\":\(ok ? "true" : "false"),\"domestic\":false,\"addrs\":[\(list)]}")
-      }
-    }.resume()
+      DispatchQueue.main.async { result(Int(ms)) }
+    }
+  }
+
+  private func domesticInfo(_ cc: String, _ result: @escaping FlutterResult) {
+    let out: String = cc.withCString { p in String(cString: ym_domestic_info(p)) }
+    result(out)
+  }
+
+  private func setAutoReport(_ args: [String: Any], _ result: @escaping FlutterResult) {
+    let enabled = args["enabled"] as? Bool ?? true
+    guard let session = manager?.connection as? NETunnelProviderSession else {
+      result(nil); return
+    }
+    let message = Data("setAutoReport:\(enabled ? 1 : 0)".utf8)
+    do {
+      try session.sendProviderMessage(message) { _ in }
+    } catch {
+      // The next start carries the persisted flag in providerConfiguration.
+    }
+    result(nil)
   }
 }
