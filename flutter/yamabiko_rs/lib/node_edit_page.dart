@@ -31,16 +31,18 @@ class _NodeEditPageState extends State<NodeEditPage> {
   late final TextEditingController _sni;
   late final TextEditingController _hop;
   late final TextEditingController _tun;
+  late final TextEditingController _mtu;
   bool _obscure = true;
   bool _saving = false;
   bool _advOpen = false;
 
   // 高级网络选项 — same shape as the trial's node form: 握手伪装 · 伪装协议 ·
   // 传输策略 · 多路径并发 · 端口跳跃 · TLS 域名 (SNI) · 内网地址.
-  String _look = 'quic'; // '' 关 | 'quic' (Chrome 握手；当前核心只支持 QUIC look)
+  String _look = 'quic'; // '' 关 | 'quic' | 'tls'
   String _obfs = 'quic'; // quic | tls | none (only when look is off)
   String _transport = 'auto'; // auto | udp | tcp
   int _paths = 4;
+  bool _fec = true;
 
   @override
   void initState() {
@@ -56,11 +58,13 @@ class _NodeEditPageState extends State<NodeEditPage> {
     );
     _hop = TextEditingController(text: n?.hop ?? '');
     _tun = TextEditingController(text: n?.tunAddr ?? '');
+    _mtu = TextEditingController(text: '${n?.mtu ?? 1380}');
     if (n != null) {
-      _look = n.look.isNotEmpty ? 'quic' : '';
+      _look = n.look.isNotEmpty ? n.look : '';
       _obfs = !n.obfs ? 'none' : (n.obfsPrefix == 'tls' ? 'tls' : 'quic');
       _transport = n.transport;
       _paths = n.paths.clamp(1, 8);
+      _fec = n.fec;
     }
   }
 
@@ -72,6 +76,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
     _sni.dispose();
     _hop.dispose();
     _tun.dispose();
+    _mtu.dispose();
     super.dispose();
   }
 
@@ -132,6 +137,12 @@ class _NodeEditPageState extends State<NodeEditPage> {
       );
       return;
     }
+    final mtu = int.tryParse(_mtu.text.trim()) ?? 0;
+    if (mtu < 576 || mtu > 1500) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('MTU 范围：576–1500')));
+      return;
+    }
     final sni = _sni.text.trim();
     final sniEff = (_look.isNotEmpty && sni.isEmpty)
         ? 'www.cloudflare.com'
@@ -141,7 +152,7 @@ class _NodeEditPageState extends State<NodeEditPage> {
     final name = _name.text.trim();
     final obfs = _look.isEmpty && _obfs != 'none';
     final obfsPrefix = _obfs == 'tls' ? 'tls' : 'none';
-    final look = _look.isEmpty ? '' : (_transport == 'tcp' ? 'tls' : 'quic');
+    final look = _look;
     if (widget.node == null) {
       await s.addNode(
         name: name.isEmpty ? '节点 ${s.nodes.length + 1}' : name,
@@ -155,6 +166,8 @@ class _NodeEditPageState extends State<NodeEditPage> {
         transport: _transport,
         hop: hop,
         look: look,
+        fec: _fec,
+        mtu: mtu,
       );
     } else {
       await s.updateNode(
@@ -170,6 +183,8 @@ class _NodeEditPageState extends State<NodeEditPage> {
         transport: _transport,
         hop: hop,
         look: look,
+        fec: _fec,
+        mtu: mtu,
       );
     }
     if (!mounted) return;
@@ -287,8 +302,10 @@ class _NodeEditPageState extends State<NodeEditPage> {
                             ),
                             title: Text(labels[j]),
                             trailing: j == i
-                                ? Icon(Icons.check_rounded,
-                                    color: YamabikoColors.green)
+                                ? Icon(
+                                    Icons.check_rounded,
+                                    color: YamabikoColors.green,
+                                  )
                                 : null,
                             onTap: () => Navigator.pop(ctx, values[j]),
                           ),
@@ -442,8 +459,8 @@ class _NodeEditPageState extends State<NodeEditPage> {
                     _choice<String>(
                       context,
                       '握手伪装',
-                      const ['', 'quic'],
-                      const ['关闭', 'Chrome（QUIC 握手）'],
+                      const ['', 'quic', 'tls'],
+                      const ['关闭', 'Chrome（QUIC 握手）', 'TLS（TCP/TLS 传输）'],
                       _look,
                       (v) => setState(() => _look = v),
                     ),
@@ -487,6 +504,26 @@ class _NodeEditPageState extends State<NodeEditPage> {
                         ],
                       ),
                     ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 6),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'FEC 纠错',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                          Switch(
+                            value: _fec,
+                            onChanged: (v) => setState(() => _fec = v),
+                          ),
+                        ],
+                      ),
+                    ),
                     TextField(
                       controller: _hop,
                       autocorrect: false,
@@ -496,6 +533,13 @@ class _NodeEditPageState extends State<NodeEditPage> {
                         '端口跳跃',
                         '如 15000-15999（留空不启用）',
                       ),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: _mtu,
+                      autocorrect: false,
+                      keyboardType: TextInputType.number,
+                      decoration: _deco(context, 'MTU', '576–1500，默认 1380'),
                     ),
                     const SizedBox(height: 12),
                     TextField(

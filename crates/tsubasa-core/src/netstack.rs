@@ -29,6 +29,7 @@ const SOCK_BUF: usize = 256 * 1024;
 const MAX_FLOWS: usize = 64;
 
 struct TunDev {
+    mtu: usize,
     rx: VecDeque<Vec<u8>>,
     tx: Vec<Vec<u8>>,
 }
@@ -69,7 +70,7 @@ impl Device for TunDev {
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
         caps.medium = Medium::Ip;
-        caps.max_transmission_unit = MTU;
+        caps.max_transmission_unit = self.mtu;
         caps
     }
 
@@ -111,6 +112,19 @@ impl Default for RouteCfg {
     }
 }
 
+/// Session bytes for one destination. `tx/rx` are the totals; the `direct_*`
+/// pair separates bytes that took the local direct socket, and `domestic`
+/// records whether the destination was inside the home-country set. The
+/// traffic page uses both to propose names that should have gone direct.
+#[derive(Default, Clone, Copy)]
+struct HostStat {
+    tx: u64,
+    rx: u64,
+    direct_tx: u64,
+    direct_rx: u64,
+    domestic: bool,
+}
+
 /// A raw UDP flow (QUIC, DNS, ...) tracked only for the per-app ledger; it is
 /// carried as a plain IP packet by the tunnel, not through smoltcp.
 struct UdpFlow {
@@ -136,6 +150,13 @@ struct Flow {
     created: StdInstant,
     /// The host name the sniff found, for the logs/diagnostics.
     domain: Option<String>,
+    /// Whether the destination address was inside the home-country set when
+    /// this flow was created (the candidate heuristic is address-based).
+    domestic: bool,
+    /// This flow was routed through the local direct socket at least once; kept
+    /// after `direct` is cleared on close so its last bytes are still booked as
+    /// direct rather than tunnel.
+    directed: bool,
     /// The direct socket has no more to read.
     rx_closed: bool,
     target: String,
@@ -177,7 +198,7 @@ pub struct NetStack {
     t0: StdInstant,
     flows: Vec<Flow>,
     decisions: VecDeque<Decision>,
-    host_bytes: HashMap<String, (u64, u64)>,
+    host_bytes: HashMap<String, HostStat>,
     app_bytes: HashMap<String, (u64, u64)>,
     udp_flows: HashMap<String, UdpFlow>,
     last_udp_sweep: StdInstant,
@@ -208,9 +229,24 @@ impl NetStack {
 
     /// A stack with explicit per-direction TCP buffer bytes and flow cap.
     pub fn with_limits(local: [u8; 4], local6: Option<[u8; 16]>, sock_buf: usize, max_flows: usize) -> NetStack {
+        Self::with_tuning(local, local6, sock_buf, max_flows, MTU)
+    }
+
+    /// A stack with explicit TCP tuning and TUN MTU. The MTU is clamped to
+    /// 576..=1500 (the tunnel's DATA frame carries one IP packet and its
+    /// MAX_IP_PACKET is 1500).
+    pub fn with_tuning(
+        local: [u8; 4],
+        local6: Option<[u8; 16]>,
+        sock_buf: usize,
+        max_flows: usize,
+        mtu: usize,
+    ) -> NetStack {
         let sock_buf = sock_buf.max(16 * 1024);
         let max_flows = max_flows.max(4);
+        let mtu = mtu.clamp(576, MTU);
         let mut dev = TunDev {
+            mtu,
             rx: VecDeque::new(),
             tx: Vec::new(),
         };
@@ -266,6 +302,17 @@ impl NetStack {
     /// The number of tunnel lanes the caller has connections for.
     pub fn set_lanes(&mut self, n: usize) {
         self.lanes = n.max(1);
+    }
+
+    /// Move every flow bound to one lane onto another. Used when the old
+    /// default tunnel is kept as a draining lane after a hot switch: its TCP
+    /// streams stay on the old Conn while new flows use lane 0.
+    pub fn remap_lane(&mut self, from: u8, to: u8) {
+        for f in &mut self.flows {
+            if f.lane == from {
+                f.lane = to;
+            }
+        }
     }
 
     /// The domain / IP-CIDR rules checked before the home-country set.
@@ -372,6 +419,13 @@ impl NetStack {
                 if matches!(remote, IpAddress::Ipv6(_)) {
                     self.sixes += 1;
                 }
+                let domestic = match (remote, self.route.domestic) {
+                    (IpAddress::Ipv4(a), Some(cc)) => crate::countries::contains(
+                        std::str::from_utf8(&cc).unwrap_or(""),
+                        a.octets(),
+                    ),
+                    _ => false,
+                };
                 self.flows.push(Flow {
                     handle,
                     lane: 0,
@@ -380,6 +434,8 @@ impl NetStack {
                     decided: false,
                     created: StdInstant::now(),
                     domain: None,
+                    domestic,
+                    directed: false,
                     rx_closed: false,
                     target,
                     lport,
@@ -472,6 +528,7 @@ impl NetStack {
                                 let d = direct::dial(&f.target);
                                 if d.to_net.is_some() { directs += 1; }
                                 f.direct = Some(d);
+                                f.directed = true;
                                 "direct"
                             }
                             Some(Action::Tunnel) => {
@@ -497,6 +554,7 @@ impl NetStack {
                                     let d = direct::dial(&f.target);
                                     if d.to_net.is_some() { directs += 1; }
                                     f.direct = Some(d);
+                                    f.directed = true;
                                     "direct"
                                 } else {
                                     f.stream = conns[f.lane as usize].open(&f.target);
@@ -615,9 +673,16 @@ impl NetStack {
                     .domain
                     .clone()
                     .unwrap_or_else(|| f.target.clone());
-                let e = host_bytes.entry(key).or_insert((0, 0));
-                e.0 += dtx;
-                e.1 += drx;
+                let e = host_bytes.entry(key).or_default();
+                e.tx += dtx;
+                e.rx += drx;
+                if f.domestic {
+                    e.domestic = true;
+                }
+                if f.directed {
+                    e.direct_tx += dtx;
+                    e.direct_rx += drx;
+                }
                 f.booked_tx = f.tx;
                 f.booked_rx = f.rx;
                 if let Some(app) = f.app.clone() {
@@ -694,19 +759,25 @@ impl NetStack {
     /// This session's bytes per host (sniffed domain, or address:port),
     /// heaviest first (json array, at most 20).
     pub fn hosts_json(&self) -> String {
-        let mut rows: Vec<(&String, &(u64, u64))> = self.host_bytes.iter().collect();
-        rows.sort_by(|a, b| (b.1).0.cmp(&(a.1).0));
+        let mut rows: Vec<(&String, &HostStat)> = self.host_bytes.iter().collect();
+        rows.sort_by(|a, b| (b.1).tx.cmp(&(a.1).tx));
         let mut out = String::from("[");
-        for (i, (h, (tx, rx))) in rows.into_iter().take(20).enumerate() {
+        for (i, (h, st)) in rows.into_iter().take(20).enumerate() {
             if i > 0 {
                 out.push(',');
             }
             out.push_str("{\"host\":\"");
             out.push_str(&json_esc(h));
             out.push_str("\",\"tx\":");
-            out.push_str(&tx.to_string());
+            out.push_str(&st.tx.to_string());
             out.push_str(",\"rx\":");
-            out.push_str(&rx.to_string());
+            out.push_str(&st.rx.to_string());
+            out.push_str(",\"direct_tx\":");
+            out.push_str(&st.direct_tx.to_string());
+            out.push_str(",\"direct_rx\":");
+            out.push_str(&st.direct_rx.to_string());
+            out.push_str(",\"domestic\":");
+            out.push_str(if st.domestic { "true" } else { "false" });
             out.push('}');
         }
         out.push(']');
@@ -1183,5 +1254,26 @@ mod tests {
         let apps = net.apps_json();
         assert!(apps.contains("\"tx\":28"), "{apps}");
         assert!(apps.contains("\"rx\":28"), "{apps}");
+    }
+
+    #[test]
+    fn tuning_holds_mtu_and_host_json_reports_direct_split() {
+        let mut net = NetStack::with_tuning([10, 9, 0, 2], None, 16 * 1024, 8, 1280);
+        assert_eq!(net.dev.mtu, 1280);
+        assert_eq!(net.dev.capabilities().max_transmission_unit, 1280);
+        net.host_bytes.insert(
+            "example.com".into(),
+            HostStat {
+                tx: 100,
+                rx: 200,
+                direct_tx: 40,
+                direct_rx: 50,
+                domestic: true,
+            },
+        );
+        let js = net.hosts_json();
+        assert!(js.contains("\"direct_tx\":40"), "{js}");
+        assert!(js.contains("\"direct_rx\":50"), "{js}");
+        assert!(js.contains("\"domestic\":true"), "{js}");
     }
 }

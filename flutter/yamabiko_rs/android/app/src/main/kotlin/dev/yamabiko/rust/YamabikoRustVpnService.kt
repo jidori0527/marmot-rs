@@ -19,6 +19,7 @@ class YamabikoRustVpnService : VpnService() {
     private var ownerGen: Int = 0
     private val ownerNames = HashMap<Int, String>()
     private var relay: LocalTlsRelay? = null
+    private val retiredRelays = ArrayList<LocalTlsRelay>()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -41,6 +42,10 @@ class YamabikoRustVpnService : VpnService() {
         val paths = intent?.getIntExtra("paths", 1) ?: 1
         val rules = intent?.getStringExtra("rules") ?: ""
         val lanes = intent?.getStringExtra("lanes") ?: ""
+        val mtu = (intent?.getIntExtra("mtu", 1380) ?: 1380).coerceIn(576, 1500)
+        val fec = intent?.getBooleanExtra("fec", true) ?: true
+        val look = intent?.getStringExtra("look") ?: "quic"
+        val transport = intent?.getStringExtra("transport") ?: "auto"
         if (server.isEmpty() || password.isEmpty()) {
             Log.e(TAG, "missing server/password")
             stopSelf()
@@ -49,7 +54,7 @@ class YamabikoRustVpnService : VpnService() {
         startForeground(1, buildNotification())
         val builder = Builder()
             .setSession("Marmot Rust")
-            .setMtu(1380)
+            .setMtu(mtu)
         // 内网地址 (advanced network options): "a.b.c.d[/len]" (IPv4) and/or
         // ",fd09::2/64" (IPv6), comma separated; blank keeps 10.9.0.2/24. An
         // IPv6 address here is route.ipv6 = tunnel: the stack carries IPv6
@@ -122,7 +127,8 @@ class YamabikoRustVpnService : VpnService() {
         tun = pfd
         val fallback = startRelay(server)
         handle = RustTunnel.nativeStart(
-            pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback, lanes
+            pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback, lanes,
+            mtu, fec, look, transport
         )
         if (handle == 0L) {
             stopTunnel()
@@ -152,15 +158,32 @@ class YamabikoRustVpnService : VpnService() {
         val paths = intent.getIntExtra("paths", 1)
         val rules = intent.getStringExtra("rules") ?: ""
         val lanes = intent.getStringExtra("lanes") ?: ""
+        val mtu = (intent.getIntExtra("mtu", 1380)).coerceIn(576, 1500)
+        val fec = intent.getBooleanExtra("fec", true)
+        val look = intent.getStringExtra("look") ?: "quic"
+        val transport = intent.getStringExtra("transport") ?: "auto"
         if (server.isEmpty() || password.isEmpty()) return START_NOT_STICKY
         Log.i(TAG, "switching tunnel on fd=${pfd.fd} server=$server")
+        val fallback = startRelay(server, keepOld = true)
+        val accepted = RustTunnel.nativeHotSwitch(
+            handle, server, password, sni, split, domestic, paths, rules, fallback, lanes,
+            fec, look, transport
+        )
+        if (accepted) {
+            isUp = true
+            startOwnerLoop()
+            VpnTileService.refresh(this)
+            Log.i(TAG, "tunnel hot-switch queued handle=$handle")
+            return START_STICKY
+        }
         RustTunnel.nativeStop(handle)
         handle = 0L
         isUp = false
         relay?.close()
-        val fallback = startRelay(server)
+        val fallback2 = startRelay(server)
         handle = RustTunnel.nativeStart(
-            pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback, lanes
+            pfd.fd, server, password, sni, split, tunAddr.trim(), domestic, paths, rules, fallback2, lanes,
+            mtu, fec, look, transport
         )
         if (handle == 0L) {
             stopTunnel()
@@ -244,9 +267,13 @@ class YamabikoRustVpnService : VpnService() {
 
     /** Start the TCP/TLS fallback relay. A bind/constructor failure must not
      *  take the VPN service down: the direct UDP path still works. */
-    private fun startRelay(server: String): String {
-        relay?.close()
-        relay = null
+    private fun startRelay(server: String, keepOld: Boolean = false): String {
+        if (!keepOld) {
+            relay?.close()
+            relay = null
+        } else {
+            relay?.let { retiredRelays.add(it) }
+        }
         return try {
             val r = LocalTlsRelay(hostPort(server).first, 8443)
             r.start()
@@ -256,6 +283,16 @@ class YamabikoRustVpnService : VpnService() {
             Log.e(TAG, "tls relay start failed: ${e.message}")
             ""
         }
+    }
+
+    private fun closeRetiredRelays() {
+        for (r in retiredRelays) {
+            try {
+                r.close()
+            } catch (_: Throwable) {
+            }
+        }
+        retiredRelays.clear()
     }
 
     private fun hostPort(s: String): Pair<String, Int> {
@@ -290,6 +327,7 @@ class YamabikoRustVpnService : VpnService() {
         ownerNames.clear()
         relay?.close()
         relay = null
+        closeRetiredRelays()
         VpnTileService.refresh(this)
         if (handle != 0L) {
             RustTunnel.nativeStop(handle)

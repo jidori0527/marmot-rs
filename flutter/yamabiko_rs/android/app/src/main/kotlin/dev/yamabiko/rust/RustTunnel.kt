@@ -18,10 +18,31 @@ object RustTunnel {
         paths: Int,
         rules: String,
         fallback: String,
-        lanes: String
+        lanes: String,
+        mtu: Int,
+        fec: Boolean,
+        look: String,
+        transport: String
     ): Long
 
     external fun nativeProbe(server: String, password: String, sni: String): Int
+
+    /** Queue a switch on the live loop; false when there is no live handle. */
+    external fun nativeHotSwitch(
+        handle: Long,
+        server: String,
+        password: String,
+        sni: String,
+        split: String,
+        domestic: String,
+        paths: Int,
+        rules: String,
+        fallback: String,
+        lanes: String,
+        fec: Boolean,
+        look: String,
+        transport: String
+    ): Boolean
 
     external fun nativeTryName(rules: String, host: String): String?
 

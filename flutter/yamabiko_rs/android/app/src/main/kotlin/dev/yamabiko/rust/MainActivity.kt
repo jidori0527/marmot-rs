@@ -39,6 +39,10 @@ open class MainActivity : FlutterActivity() {
     private var pendingPaths = 1
     private var pendingRules = ""
     private var pendingLanes = ""
+    private var pendingMtu = 1380
+    private var pendingFec = true
+    private var pendingLook = "quic"
+    private var pendingTransport = "auto"
     private var updateDownloadId = -1L
     private var updateReceiver: BroadcastReceiver? = null
 
@@ -155,6 +159,10 @@ open class MainActivity : FlutterActivity() {
                         val paths = call.argument<Number>("paths")?.toInt() ?: 1
                         val rules = call.argument<String>("rules") ?: ""
                         val lanes = call.argument<String>("lanes") ?: ""
+                        val mtu = (call.argument<Number>("mtu")?.toInt() ?: 1380).coerceIn(576, 1500)
+                        val fec = call.argument<Boolean>("fec") ?: true
+                        val look = call.argument<String>("look") ?: "quic"
+                        val transport = call.argument<String>("transport") ?: "auto"
                         if (server.isEmpty() || password.isEmpty()) {
                             result.error("config", "server and password are required", null)
                             return@setMethodCallHandler
@@ -173,10 +181,17 @@ open class MainActivity : FlutterActivity() {
                             pendingPaths = paths
                             pendingRules = rules
                             pendingLanes = lanes
+                            pendingMtu = mtu
+                            pendingFec = fec
+                            pendingLook = look
+                            pendingTransport = transport
                             startActivityForResult(prepare, REQ_VPN)
                         } else {
                             result.success(
-                                startTunnel(server, password, sni, perAppMode, perApp, split, tunAddr, domestic, paths, rules, lanes)
+                                startTunnel(
+                                    server, password, sni, perAppMode, perApp, split, tunAddr,
+                                    domestic, paths, rules, lanes, mtu, fec, look, transport
+                                )
                             )
                         }
                     }
@@ -192,6 +207,10 @@ open class MainActivity : FlutterActivity() {
                         val paths = call.argument<Number>("paths")?.toInt() ?: 1
                         val rules = call.argument<String>("rules") ?: ""
                         val lanes = call.argument<String>("lanes") ?: ""
+                        val mtu = (call.argument<Number>("mtu")?.toInt() ?: 1380).coerceIn(576, 1500)
+                        val fec = call.argument<Boolean>("fec") ?: true
+                        val look = call.argument<String>("look") ?: "quic"
+                        val transport = call.argument<String>("transport") ?: "auto"
                         if (server.isEmpty() || password.isEmpty()) {
                             result.error("config", "server and password are required", null)
                             return@setMethodCallHandler
@@ -199,7 +218,8 @@ open class MainActivity : FlutterActivity() {
                         result.success(
                             startTunnel(
                                 server, password, sni, perAppMode, perApp, split, tunAddr,
-                                domestic, paths, rules, lanes, YamabikoRustVpnService.ACTION_SWITCH
+                                domestic, paths, rules, lanes, mtu, fec, look, transport,
+                                YamabikoRustVpnService.ACTION_SWITCH
                             )
                         )
                     }
@@ -392,6 +412,10 @@ open class MainActivity : FlutterActivity() {
         paths: Int = 1,
         rules: String = "",
         lanes: String = "",
+        mtu: Int = 1380,
+        fec: Boolean = true,
+        look: String = "quic",
+        transport: String = "auto",
         action: String? = null
     ): Boolean {
         return try {
@@ -409,6 +433,10 @@ open class MainActivity : FlutterActivity() {
                     putExtra("paths", paths.coerceIn(1, 8))
                     putExtra("rules", rules)
                     putExtra("lanes", lanes)
+                    putExtra("mtu", mtu.coerceIn(576, 1500))
+                    putExtra("fec", fec)
+                    putExtra("look", look)
+                    putExtra("transport", transport)
                 }
             )
             true
@@ -428,7 +456,7 @@ open class MainActivity : FlutterActivity() {
                     startTunnel(
                         pendingServer, pendingPassword, pendingSni, pendingPerAppMode, pendingPerApp,
                         pendingSplit, pendingTunAddr, pendingDomestic, pendingPaths, pendingRules,
-                        pendingLanes
+                        pendingLanes, pendingMtu, pendingFec, pendingLook, pendingTransport
                     )
                 )
             } else {

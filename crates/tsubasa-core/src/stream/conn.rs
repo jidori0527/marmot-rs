@@ -79,6 +79,9 @@ pub struct Config {
     pub max_streams: usize, // 0 -> 1024
     pub initial_rtt: Duration, // 0 -> 300 ms
     pub tail_repair: bool,
+    /// Node-level FEC switch. False stops this endpoint from generating stripe
+    /// repairs; repair frames already in flight are still accepted.
+    pub fec: bool,
     pub resume: Option<Resume>,
     pub keepalive: Option<Duration>,
     pub idle_timeout: Option<Duration>,
@@ -96,6 +99,7 @@ impl Default for Config {
             max_streams: 0,
             initial_rtt: Duration::ZERO,
             tail_repair: false,
+            fec: true,
             resume: None,
             keepalive: None,
             idle_timeout: None,
@@ -125,6 +129,9 @@ impl Config {
         }
         if self.max_packet == 0 {
             self.max_packet = 1200;
+        }
+        if !self.fec {
+            self.tail_repair = false;
         }
     }
 }
@@ -1308,7 +1315,7 @@ impl Conn {
         let mut seed = 0u32;
         let mut sym: Vec<u8> = Vec::new();
         let mut with_data = with_data;
-        if with_data {
+        if with_data && self.cfg.fec {
             rep = self.stripe_owing();
             if rep.is_none() && self.probes_due > 0 {
                 rep = self.stripe_probe(now);
@@ -1955,6 +1962,9 @@ impl Conn {
     }
 
     fn stripe_aim(&mut self, s: &StripeRef, conf: f64, ahead: bool) {
+        if !self.cfg.fec {
+            return;
+        }
         {
             let mut sb = s.borrow_mut();
             if conf > sb.aim {
@@ -3210,5 +3220,17 @@ mod tests {
             c.streams.is_empty(),
             "the stream is let go once both ends close it"
         );
+    }
+
+    #[test]
+    fn fec_off_clears_tail_repair() {
+        let mut cfg = Config {
+            client: true,
+            tail_repair: true,
+            fec: false,
+            ..Config::default()
+        };
+        cfg.defaults();
+        assert!(!cfg.tail_repair, "FEC off must also disable tail repair");
     }
 }

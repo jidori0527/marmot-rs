@@ -1,8 +1,8 @@
 # 功能对照（当前基线）
 
 > 2026-12-24 更新：下面的历史表格记录 0.10.0 时期的能力，**不代表当前 main**。
-> 当前版本以 Android `v0.19.15`、iOS `v0.20.14` 为基础；Android 0.19.15 另修了自选/hop 端口无应答时的 15300–15307 回扫，以及停止/重连后旧 paths 快照残留。此前本轮修复了 iOS 原始 UDP/IPv6 转发、iOS 统计字段与 probe、iOS 下载测速共享核心、DNS 异步缓存/合并、多路径后台加入与健康调度、Android TUN 写队列/调度、以及首页/节点/更新 UI。
-> 仍未覆盖：iOS 应用内安装更新（现改为打开 Releases 页）、iOS 分应用代理/崩溃日志读取、通道运行中独立切换、完整历史流量时间范围/直连候选、通用 TCP/TLS 传输选择。
+> 当前版本以 Android `v0.19.16`、iOS `v0.20.14` 为基础；Android 0.19.16 接入节点级 MTU/FEC/传输策略/握手方式、节点与通道热切换（旧隧道继续承载已有 TCP 流）、流量页日/周/月与直连候选/直连节省；0.19.15 另修自选/hop 端口无应答时的 15300–15307 回扫与旧 paths 快照残留。此前修复了 iOS 原始 UDP/IPv6 转发、iOS 统计字段与 probe、iOS 下载测速共享核心、DNS 异步缓存/合并、多路径后台加入与健康调度、Android TUN 写队列/调度、以及首页/节点/更新 UI。
+> 仍未覆盖：iOS 应用内安装更新（现改为打开 Releases 页）、iOS 分应用代理/崩溃日志读取；TCP/TLS 传输目前经本地 TLS relay，尚未移植 TLS ClientHello 伪装。
 > 核对源码：`crates/tsubasa-core/src/{names,netstack,tunnel}.rs`、`crates/yamabiko-ios/src/lib.rs`、`crates/yamabiko-android/src/lib.rs`、`flutter/yamabiko_rs/lib/{app_state,run_page,nodes_page}.dart`。
 
 # 历史对照：trial 2.9.26 → yamabiko-rs 0.10.0

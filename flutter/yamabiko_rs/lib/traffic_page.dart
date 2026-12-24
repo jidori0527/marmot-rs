@@ -19,6 +19,7 @@ class TrafficPage extends StatefulWidget {
 
 class _TrafficPageState extends State<TrafficPage> {
   bool _apps = false;
+  int _days = 1;
 
   @override
   Widget build(BuildContext context) {
@@ -32,18 +33,29 @@ class _TrafficPageState extends State<TrafficPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               const PageHeader(title: '流量'),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: SegmentedControl<int>(
+                  values: const [1, 7, 30],
+                  labels: const ['日', '周', '月'],
+                  value: _days,
+                  onChanged: (v) => setState(() => _days = v),
+                ),
+              ),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.only(top: 4, bottom: 104),
                   children: [
-                    _TodayHero(s: s),
+                    _TodayHero(s: s, days: _days),
                     _SpeedCard(s: s),
-                    _WeekBars(s: s),
+                    _WeekBars(s: s, days: _days),
                     _HostLedgerCard(
                       s: s,
                       apps: _apps,
                       onMode: (v) => setState(() => _apps = v),
                     ),
+                    _DirectCandidatesCard(s: s),
+                    _DirectSavingsCard(s: s, days: _days),
                   ],
                 ),
               ),
@@ -59,11 +71,12 @@ class _TrafficPageState extends State<TrafficPage> {
 
 class _TodayHero extends StatelessWidget {
   final AppState s;
-  const _TodayHero({required this.s});
+  final int days;
+  const _TodayHero({required this.s, this.days = 1});
 
   @override
   Widget build(BuildContext context) {
-    final v = s.todayTraffic;
+    final v = s.trafficWindow(days);
     final total = v[0] + v[1];
     final direct = v[2] + v[3];
     final tunnel = total > direct ? total - direct : 0;
@@ -77,7 +90,10 @@ class _TodayHero extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SectionHeader('今日流量', trailing: live ? '实时' : '未运行'),
+          SectionHeader(
+            days == 1 ? '今日流量' : (days == 7 ? '近 7 天流量' : '近 30 天流量'),
+            trailing: live ? '实时' : '未运行',
+          ),
           const SizedBox(height: 14),
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
@@ -276,64 +292,94 @@ class _RingPainter extends CustomPainter {
       old.track != track;
 }
 
-// ---- seven-day bars ------------------------------------------------------
+// ---- range bars: today's hours, or 7 / 30 daily totals ----------------
 
 class _WeekBars extends StatelessWidget {
   final AppState s;
-  const _WeekBars({required this.s});
+  final int days;
+  const _WeekBars({required this.s, this.days = 1});
 
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final days = [
-      for (var i = 6; i >= 0; i--) today.subtract(Duration(days: i)),
-    ];
     final vals = <int>[];
-    for (final d in days) {
-      final v = s.trafficDays[AppState.dayKey(d)] ?? const [0, 0, 0, 0];
-      vals.add(v[0] + v[1]);
+    final labels = <String>[];
+    if (days == 1) {
+      final hv = s.todayHours;
+      for (var h = 0; h < 24; h++) {
+        vals.add((hv[h * 2] + hv[h * 2 + 1]).toInt());
+        labels.add(const {0, 6, 12, 18, 23}.contains(h) ? '$h' : '');
+      }
+    } else {
+      final keep = <String>[];
+      for (var i = days - 1; i >= 0; i--) {
+        final d = today.subtract(Duration(days: i));
+        final v = s.trafficDays[AppState.dayKey(d)] ?? const [0, 0, 0, 0];
+        vals.add(v[0] + v[1]);
+        if (days == 7) {
+          keep.add(
+            i == 0
+                ? '今日'
+                : const ['一', '二', '三', '四', '五', '六', '日'][d.weekday - 1],
+          );
+        } else {
+          keep.add(
+            i == 0 || i == 7 || i == 14 || i == 22 ? '${d.month}/${d.day}' : '',
+          );
+        }
+      }
+      labels.addAll(keep);
     }
     var peak = 0;
     for (final v in vals) {
       if (v > peak) peak = v;
     }
-    const week = ['一', '二', '三', '四', '五', '六', '日'];
     final accent = YamabikoColors.green;
     final muted = YamabikoColors.muted(context);
+    final v = s.trafficWindow(days);
+    final title = days == 1 ? '今日时段' : (days == 7 ? '近 7 天' : '近 30 天');
+    final span = switch (days) {
+      1 => '今日',
+      7 => '近 7 天',
+      _ => '近 30 天',
+    };
 
     return AppCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SectionHeader('近 7 天', trailing: '按天累计'),
+          SectionHeader(title, trailing: days == 1 ? '按小时' : '按天累计'),
           const SizedBox(height: 13),
           SizedBox(
             height: 132,
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                for (var i = 0; i < 7; i++)
+                for (var i = 0; i < vals.length; i++)
                   Expanded(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Text(
-                          vals[i] == 0 ? '' : formatBytes(vals[i]),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 9, color: muted),
-                        ),
+                        if (days == 7 && vals[i] > 0)
+                          Text(
+                            formatBytes(vals[i]),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 9, color: muted),
+                          )
+                        else
+                          const SizedBox(height: 12),
                         const SizedBox(height: 5),
                         Container(
                           height: peak == 0 ? 3 : 6 + (72 * vals[i] / peak),
-                          width: 19,
+                          width: days == 7 ? 19 : (days == 1 ? 6 : 5),
                           decoration: BoxDecoration(
                             gradient: LinearGradient(
                               begin: Alignment.topCenter,
                               end: Alignment.bottomCenter,
                               colors: [
-                                i == 6
+                                i == vals.length - 1
                                     ? accent
                                     : accent.withValues(alpha: 0.72),
                                 accent.withValues(alpha: 0.28),
@@ -347,13 +393,15 @@ class _WeekBars extends StatelessWidget {
                         ),
                         const SizedBox(height: 7),
                         Text(
-                          i == 6 ? '今日' : week[days[i].weekday - 1],
+                          labels[i],
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: i == 6
+                            fontSize: days == 7 ? 10 : 9,
+                            fontWeight: i == vals.length - 1
                                 ? FontWeight.w700
                                 : FontWeight.w500,
-                            color: i == 6 ? accent : muted,
+                            color: i == vals.length - 1 ? accent : muted,
                           ),
                         ),
                       ],
@@ -364,7 +412,7 @@ class _WeekBars extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           Text(
-            '近 30 天 ${formatBytes(s.trafficWindow(30)[0] + s.trafficWindow(30)[1])}',
+            '$span 合计 ${formatBytes(v[0] + v[1])} · 直连 ${formatBytes(v[2] + v[3])}',
             style: TextStyle(
               fontSize: 11,
               color: YamabikoColors.muted(context),
@@ -615,6 +663,126 @@ class _RankMode extends StatelessWidget {
   }
 }
 
+class _DirectCandidatesCard extends StatelessWidget {
+  final AppState s;
+  const _DirectCandidatesCard({required this.s});
+
+  Future<void> _pin(BuildContext context, String host) async {
+    final has = s.nameRules.any(
+      (r) => r.kind == 'exact' && r.value == host && r.verdict == 'direct',
+    );
+    if (has) return;
+    await s.setNameRules([
+      ...s.nameRules,
+      NameRule(kind: 'exact', value: host, verdict: 'direct'),
+    ]);
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text('已加直连规则：$host')));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = s.directCandidates(5);
+    if (rows.isEmpty) return const SizedBox.shrink();
+    final accent = YamabikoColors.green;
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SectionHeader('直连候选', trailing: '走代理的国内段域名'),
+          const SizedBox(height: 8),
+          Text(
+            '按目的地地址判断。点「设为直连」会加一条精确域名规则并重连。',
+            style: TextStyle(
+              fontSize: 11,
+              color: YamabikoColors.muted(context),
+            ),
+          ),
+          const SizedBox(height: 10),
+          for (final e in rows)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          e.key,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Text(
+                          '走隧道 ${formatBytes(e.value[0] + e.value[1] - e.value[2] - e.value[3])}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: YamabikoColors.muted(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => _pin(context, e.key),
+                    style: TextButton.styleFrom(foregroundColor: accent),
+                    child: const Text('设为直连'),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DirectSavingsCard extends StatelessWidget {
+  final AppState s;
+  final int days;
+  const _DirectSavingsCard({required this.s, this.days = 1});
+
+  @override
+  Widget build(BuildContext context) {
+    final saved = s.directSaved(days);
+    final all = s.directSavedAll();
+    return AppCard(
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SectionHeader('直连节省', trailing: '60 天账本'),
+                const SizedBox(height: 6),
+                Text(
+                  formatBytes(all),
+                  style: const TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                Text(
+                  '${days == 1 ? '今日' : (days == 7 ? '近 7 天' : '近 30 天')}已省 ${formatBytes(saved)} · 直连流量不经代理',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: YamabikoColors.muted(context),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _HostLedgerCard extends StatelessWidget {
   final AppState s;
   final bool apps;
@@ -667,9 +835,7 @@ class _HostLedgerCard extends StatelessWidget {
           const SizedBox(height: 12),
           if (rows.isEmpty)
             Text(
-              apps
-                  ? '连接后按应用累计；Android 会查询每个连接的归属'
-                  : '连接后按域名累计，重启后仍保留今天的排行',
+              apps ? '连接后按应用累计；Android 会查询每个连接的归属' : '连接后按域名累计，重启后仍保留今天的排行',
               style: TextStyle(
                 fontSize: 12,
                 color: YamabikoColors.muted(context),

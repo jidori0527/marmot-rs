@@ -34,6 +34,7 @@
   - [x] 0.20.14 (iOS)：扩展每秒把 stats/core 日志写入 App Group，应用在 provider message 为空时读文件；iOS 状态 connected 时不再因 stats 超时停掉已建立的隧道；服务器排除路由 + IPv6 默认路由进入 adapter
   - [x] 0.20.15 / Android 0.19.14：同步 tsubasa 310.34（wire 2 不变）——二项概率判定加两倍标准差快速退出；切节点先探测目标、无应答保持当前连接；握手失败提前收尾并上报真实错误（不再拖到 24 秒超时）；停止时清空旧 stats；无应答时回扫 15300–15307 主端口、错误标明节点需 310+
   - [x] Android 0.19.15：无应答回扫改为始终覆盖 15300–15307（修复 50087/20638 等自选或 hop 端口漏扫）；停止/重连/握手失败时把旧路径快照一并清空，避免 `up:false` 仍显示旧 paths 流量；同步共享测速、异步 DNS、多路径后台握手、TUN 写队列与 poll deadline
+  - [x] Android 0.19.16：节点级 MTU/FEC/传输策略/握手方式真正接入（VpnService 与 TUN 栈 MTU、流层 FEC 开关、TCP/TLS 传输与 TLS relay、look）；Android 热切换在后台握手，新隧道成功前旧隧道继续承载已有 TCP 流，通道切换也不再整条 VPN 重启；流量页支持日/周/月时段与按小时/按天柱状、直连候选一键设直连、直连节省卡；核心字段补充域名级直连/国内段拆分
   - [x] 0.19.10 / Android：端口跳跃 hop 每次连接从区间随机取端口；测速链接可在 设置→性能 自定义（HTTP/HTTPS，经隧道下载）；握手版本不匹配明确报 wire protocol 版本（节点 1-1 / 客户端 2-2 不再伪装成 bad parameters）；Direct 直连流全局 32 条上限；QUIC 握手默认开启
   - [x] 0.19.12 / Android：修复 HTTPS 测速的 rustls 记录/明文缓冲（MuMu 实测 2 MB 自定义 HTTPS 链接 status 200）
   - [x] 0.19.13 / Android：IPv6 节点地址按 IPv6 socket 绑定，修复 `Address family not supported by protocol`

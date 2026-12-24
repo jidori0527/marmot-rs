@@ -44,6 +44,7 @@ class NodeConfig {
   String hop; // 端口跳跃, e.g. 15000-15999
   bool fec;
   String look; // 握手伪装: '' 关 | 'quic' | 'tls'
+  int mtu; // TUN MTU, default 1380
 
   NodeConfig({
     required this.id,
@@ -59,6 +60,7 @@ class NodeConfig {
     this.hop = '',
     this.fec = true,
     this.look = '',
+    this.mtu = 1380,
   });
 
   static const int defaultServerPort = 15300;
@@ -170,6 +172,7 @@ class NodeConfig {
     'hop': hop,
     'fec': fec,
     'look': look,
+    'mtu': mtu,
   };
 
   static NodeConfig? fromJson(Object? raw) {
@@ -193,6 +196,7 @@ class NodeConfig {
       hop: ((raw['hop'] as String?) ?? '').trim(),
       fec: (raw['fec'] as bool?) ?? true,
       look: (rawLook == 'quic' || rawLook == 'tls') ? rawLook : '',
+      mtu: ((raw['mtu'] as num?)?.toInt() ?? 1380).clamp(576, 1500),
     );
   }
 
@@ -212,6 +216,7 @@ class NodeConfig {
     if (!fec) q['fec'] = 'false';
     if (sni.isNotEmpty && sni != 'www.cloudflare.com') q['sni'] = sni;
     if (tunAddr.isNotEmpty) q['tun'] = tunAddr;
+    if (mtu != 1380) q['mtu'] = '$mtu';
     return Uri(
       scheme: 'tsubasa',
       userInfo: Uri.encodeComponent(password),
@@ -266,6 +271,7 @@ class NodeConfig {
       hop: (q['hop'] ?? '').trim(),
       fec: (q['fec'] ?? 'true').toLowerCase() != 'false',
       look: look,
+      mtu: (int.tryParse(q['mtu'] ?? '') ?? 1380).clamp(576, 1500),
     );
   }
 }
@@ -342,6 +348,8 @@ class HopStat {
 
 class RustStats {
   final bool up;
+  final bool switching;
+  final String switchErr;
   final String session;
   final List<PathStat> paths;
   final List<HopStat> hops;
@@ -385,6 +393,8 @@ class RustStats {
 
   const RustStats({
     required this.up,
+    this.switching = false,
+    this.switchErr = '',
     required this.session,
     required this.paths,
     required this.hops,
@@ -434,6 +444,8 @@ class RustStats {
       int n(String k) => (m[k] as num?)?.toInt() ?? 0;
       return RustStats(
         up: m['up'] == true,
+        switching: m['switching'] == true,
+        switchErr: (m['switch_err'] as String?) ?? '',
         session: (m['session'] as String?) ?? '',
         paths: [
           for (final p in (m['paths'] is List ? m['paths'] as List : const []))
@@ -479,7 +491,10 @@ class RustStats {
         dnsPassed: ((m['dns'] as Map?)?['passed'] as num?)?.toInt() ?? 0,
         dnsRoutes: ((m['dns'] as Map?)?['routes'] as num?)?.toInt() ?? 0,
         dnsDecisions: [
-          for (final d in (m['dns_decisions'] is List ? m['dns_decisions'] as List : const []))
+          for (final d
+              in (m['dns_decisions'] is List
+                  ? m['dns_decisions'] as List
+                  : const []))
             if (d is Map) Map<String, dynamic>.from(d),
         ],
         err: (m['err'] as String?) ?? '',
@@ -667,8 +682,9 @@ class AppState extends ChangeNotifier {
   // 时段账本: day key -> 48 ints, [up, down] for each hour 0..23.
   Map<String, List<int>> trafficHours = {};
   DateTime? _ledgerSavedAt;
-  // 今日按域名账本: host -> [tx, rx] bytes; persisted separately from the
-  // session-only hostBytes list, so the traffic page keeps a daily ranking.
+  // 今日按域名账本: host -> [tx, rx, directTx, directRx, isDomestic];
+  // persisted separately from the session-only hostBytes list, so the traffic
+  // page keeps a daily ranking and can propose direct candidates.
   Map<String, List<int>> hostToday = {};
   String _hostLedgerDay = '';
   DateTime? _hostSavedAt;
@@ -788,8 +804,11 @@ class AppState extends ChangeNotifier {
     unawaited(_reportAutomatic('connect-error', message));
   }
 
-  Future<void> _reportAutomatic(String kind, String message,
-      {String? logsOverride}) async {
+  Future<void> _reportAutomatic(
+    String kind,
+    String message, {
+    String? logsOverride,
+  }) async {
     if (!autoReport || message.isEmpty) return;
     try {
       final logs = logsOverride ?? await _diagnostics();
@@ -810,7 +829,9 @@ class AppState extends ChangeNotifier {
           'active_node_id': activeNodeId,
           'node_count': nodes.length,
           'paths_requested': activeNode?.paths,
-          'paths_effective': activeNode == null ? null : effectivePaths(activeNode!),
+          'paths_effective': activeNode == null
+              ? null
+              : effectivePaths(activeNode!),
           'transport': activeNode?.transport,
           'route_domestic': domestic,
           'ipv6_mode': ipv6Mode,
@@ -945,8 +966,8 @@ class AppState extends ChangeNotifier {
           for (final e in hosts.entries) {
             final v = e.value;
             if (v is List) {
-              final l = [for (final x in v.take(2)) (x as num?)?.toInt() ?? 0];
-              while (l.length < 2) {
+              final l = [for (final x in v.take(5)) (x as num?)?.toInt() ?? 0];
+              while (l.length < 5) {
                 l.add(0);
               }
               hostToday['${e.key}'] = l;
@@ -1188,7 +1209,8 @@ class AppState extends ChangeNotifier {
     final h = host.trim().toLowerCase();
     if (h.isEmpty) return const {'ok': false, 'error': 'empty'};
     try {
-      final raw = await _ch.invokeMethod<String>('probeName', {'host': h}) ?? '';
+      final raw =
+          await _ch.invokeMethod<String>('probeName', {'host': h}) ?? '';
       final m = jsonDecode(raw);
       if (m is Map) return Map<String, dynamic>.from(m);
     } catch (_) {}
@@ -1369,7 +1391,7 @@ class AppState extends ChangeNotifier {
     final sp = await SharedPreferences.getInstance();
     await sp.setString('lanes', jsonEncode(lanes));
     notifyListeners();
-    if (isConnected) await restart();
+    await reloadConfig();
   }
 
   Future<void> removeLane(String name) async {
@@ -1378,7 +1400,7 @@ class AppState extends ChangeNotifier {
     final sp = await SharedPreferences.getInstance();
     await sp.setString('lanes', jsonEncode(lanes));
     notifyListeners();
-    if (isConnected) await restart();
+    await reloadConfig();
   }
 
   Future<void> setNameRules(List<NameRule> rules) async {
@@ -1389,7 +1411,19 @@ class AppState extends ChangeNotifier {
       'name_rules',
       jsonEncode(nameRules.map((r) => r.toJson()).toList()),
     );
-    if (isConnected) await restart();
+    await reloadConfig();
+  }
+
+  /// Apply configuration changes without tearing down the VPN when the
+  /// platform supports it: Android hot-swaps tunnels and preserves TCP flows,
+  /// iOS still rebound the provider stack through a stop/start.
+  Future<void> reloadConfig() async {
+    if (!isConnected) return;
+    if (Platform.isAndroid) {
+      await hotSwitch(reportFailure: false);
+    } else {
+      await restart();
+    }
   }
 
   Future<void> restart() async {
@@ -1410,9 +1444,12 @@ class AppState extends ChangeNotifier {
   }
 
   /// Switch the active node without tearing down the VpnService/TUN: the
-  /// Android service restarts the Rust core on the same fd. Existing TCP
-  /// streams are reset by the new session, but the system VPN stays up.
-  Future<void> hotSwitch({bool reportFailure = true, String? serverOverride}) async {
+  /// Android service hot-swaps the Rust core on the same fd. Existing TCP
+  /// streams stay on the old tunnel while it drains; new flows use the new one.
+  Future<void> hotSwitch({
+    bool reportFailure = true,
+    String? serverOverride,
+  }) async {
     if (busy || !isConnected) return;
     final node = activeNode;
     if (node == null || node.server.isEmpty || node.password.isEmpty) return;
@@ -1424,6 +1461,7 @@ class AppState extends ChangeNotifier {
     running = false;
     lastError = '';
     _connDiag = '';
+    final oldSession = stats?.session ?? '';
     stats = null;
     _lastAppBytes = {};
     appBytes = const [];
@@ -1440,8 +1478,10 @@ class AppState extends ChangeNotifier {
             ? '10.9.0.2/24,fd09::2/64'
             : '$tunAddr,fd09::2/64';
       }
-      _diag('switch server=$server paths=${effectivePaths(node)} '
-          'sni=${node.sni} domestic=${domestic == 'none' ? '' : domestic}');
+      _diag(
+        'switch server=$server paths=${effectivePaths(node)} '
+        'sni=${node.sni} domestic=${domestic == 'none' ? '' : domestic}',
+      );
       final ok = await _ch.invokeMethod<bool>('switchVpn', {
         'server': server,
         'password': node.password,
@@ -1455,6 +1495,10 @@ class AppState extends ChangeNotifier {
         'rules': rulesWire,
         'lanes': lanesWire,
         'autoReport': autoReport,
+        'mtu': node.mtu,
+        'fec': node.fec,
+        'look': node.look,
+        'transport': node.transport,
       });
       if (ok == true) {
         var up = false;
@@ -1466,7 +1510,11 @@ class AppState extends ChangeNotifier {
           var vs = '';
           try {
             vs = await _ch.invokeMethod<String>('vpnStatus') ?? '';
-            if (vs == 'connected') { connectedPolls++; } else if (vs.isNotEmpty) { connectedPolls = 0; }
+            if (vs == 'connected') {
+              connectedPolls++;
+            } else if (vs.isNotEmpty) {
+              connectedPolls = 0;
+            }
             if (vs != lastDiagStatus) {
               lastDiagStatus = vs;
               _diag('vpnStatus=$vs');
@@ -1481,7 +1529,22 @@ class AppState extends ChangeNotifier {
             final st = RustStats.tryDecode(raw);
             if (st != null) {
               stats = st;
+              if (st.switching) {
+                // Hot switch handshake still running; the old session keeps
+                // carrying traffic. Wait for the new session or an error.
+                continue;
+              }
+              if (st.switchErr.isNotEmpty) {
+                lastError = st.switchErr;
+                break;
+              }
               if (st.up) {
+                // The service intent is asynchronous: until the switch request
+                // reaches Rust, stats still describe the old session. A new
+                // session id (or an explicit error) is the completion signal.
+                if (oldSession.isNotEmpty && st.session == oldSession) {
+                  continue;
+                }
                 up = true;
                 break;
               }
@@ -1520,6 +1583,15 @@ class AppState extends ChangeNotifier {
             lastError.contains('核心尚未启动')) {
           lastError = '切换超时（24 秒），请查看诊断日志';
         }
+        // A failed hot switch keeps the old Rust tunnel alive. Do not tear
+        // down the working VPN; report the failure and stay connected.
+        if (stats?.up == true && stats!.switchErr.isNotEmpty) {
+          running = true;
+          connecting = false;
+          _reportErrorOnce(lastError);
+          notifyListeners();
+          return;
+        }
         pendingDiag = await _diagnostics();
         pendingError = lastError;
       }
@@ -1529,8 +1601,11 @@ class AppState extends ChangeNotifier {
       if (pendingError != null) {
         _lastReportedError = pendingError;
         if (reportFailure) {
-          await _reportAutomatic('connect-error', pendingError,
-              logsOverride: pendingDiag);
+          await _reportAutomatic(
+            'connect-error',
+            pendingError,
+            logsOverride: pendingDiag,
+          );
         }
       }
     } on PlatformException catch (e) {
@@ -1646,7 +1721,8 @@ class AppState extends ChangeNotifier {
   Future<String> setSpeedTestUrl(String v) async {
     final url = v.trim();
     final uri = Uri.tryParse(url);
-    final ok = uri != null &&
+    final ok =
+        uri != null &&
         (uri.scheme == 'http' || uri.scheme == 'https') &&
         uri.host.isNotEmpty;
     if (!ok) return '测速链接需要以 http:// 或 https:// 开头，并包含主机名';
@@ -1694,8 +1770,8 @@ class AppState extends ChangeNotifier {
             const bytes = 10 * 1024 * 1024;
             var path = uri.path.isEmpty ? '/' : uri.path;
             if (uri.hasQuery) path = '$path?${uri.query}';
-            final hostHeader = (uri.hasPort &&
-                    !((tls && port == 443) || (!tls && port == 80)))
+            final hostHeader =
+                (uri.hasPort && !((tls && port == 443) || (!tls && port == 80)))
                 ? '$host:$port'
                 : host;
             final req =
@@ -1712,14 +1788,14 @@ class AppState extends ChangeNotifier {
               'timeoutMs': 30000,
               'tlsHost': tls ? host : '',
             });
-          final m = jsonDecode(raw ?? '') as Map<String, dynamic>;
-          if (m['ok'] == true) {
-            speedMbps = (m['mbps'] as num?)?.toDouble();
-            speedTtfbMs = (m['ttfb_ms'] as num?)?.toInt() ?? 0;
-          } else {
-            final msg = '${m['error'] ?? ''}'.trim();
-            speedError = '测速失败：${msg.isEmpty ? '核心没有返回' : msg}';
-          }
+            final m = jsonDecode(raw ?? '') as Map<String, dynamic>;
+            if (m['ok'] == true) {
+              speedMbps = (m['mbps'] as num?)?.toDouble();
+              speedTtfbMs = (m['ttfb_ms'] as num?)?.toInt() ?? 0;
+            } else {
+              final msg = '${m['error'] ?? ''}'.trim();
+              speedError = '测速失败：${msg.isEmpty ? '核心没有返回' : msg}';
+            }
           }
         }
       }
@@ -1861,6 +1937,7 @@ class AppState extends ChangeNotifier {
     String hop = '',
     bool fec = true,
     String look = '',
+    int mtu = 1380,
   }) async {
     final sn = sni.trim();
     final n = NodeConfig(
@@ -1877,6 +1954,7 @@ class AppState extends ChangeNotifier {
       hop: hop.trim(),
       fec: fec,
       look: (look == 'quic' || look == 'tls') ? look : '',
+      mtu: mtu.clamp(576, 1500),
     );
     nodes.add(n);
     if (activeNodeId.isEmpty) activeNodeId = n.id;
@@ -1909,6 +1987,7 @@ class AppState extends ChangeNotifier {
     String hop = '',
     bool fec = true,
     String look = '',
+    int mtu = 1380,
   }) async {
     for (final n in nodes) {
       if (n.id == id) {
@@ -1925,6 +2004,7 @@ class AppState extends ChangeNotifier {
         n.hop = hop.trim();
         n.fec = fec;
         n.look = (look == 'quic' || look == 'tls') ? look : '';
+        n.mtu = mtu.clamp(576, 1500);
       }
     }
     await _persistNodes();
@@ -1967,25 +2047,45 @@ class AppState extends ChangeNotifier {
       var probedServer = '';
       final target = activeNode;
       try {
-        probedServer = NodeConfig.normalizeServer(target?.dialServer ?? '') ?? '';
-        final ms = await _ch.invokeMethod<int>('probe', {
-          'server': probedServer,
-          'password': target?.password ?? '',
-          'sni': (target?.sni ?? '').isEmpty ? 'www.cloudflare.com' : target!.sni,
-        });
-        reachable = (ms ?? -1) > 0;
+        probedServer =
+            NodeConfig.normalizeServer(target?.dialServer ?? '') ?? '';
+        // A TCP/TLS-only node does not answer a QUIC probe. Let the actual
+        // hot-switch handshake decide instead of refusing it at preflight.
+        if (target?.transport == 'tcp' || target?.look == 'tls') {
+          reachable = true;
+        } else {
+          final ms = await _ch.invokeMethod<int>('probe', {
+            'server': probedServer,
+            'password': target?.password ?? '',
+            'sni': (target?.sni ?? '').isEmpty
+                ? 'www.cloudflare.com'
+                : target!.sni,
+          });
+          reachable = (ms ?? -1) > 0;
+        }
       } catch (_) {}
       if (!reachable) {
         activeNodeId = previous;
         await _persistNodes();
         switchingTo = '';
         lastError = '目标节点无应答，未切换（当前连接保持）';
-        _diag('switch preflight failed: ${target?.server ?? ''} no answer; keeping previous node');
+        _diag(
+          'switch preflight failed: ${target?.server ?? ''} no answer; keeping previous node',
+        );
         notifyListeners();
         return;
       }
       try {
         await hotSwitch(reportFailure: false, serverOverride: probedServer);
+        if (stats?.switchErr.isNotEmpty == true) {
+          // The old tunnel survived the failed switch; the node selection
+          // must follow the traffic that is actually still running.
+          activeNodeId = previous;
+          await _persistNodes();
+          switchingTo = '';
+          notifyListeners();
+          return;
+        }
         // A dead or unreachable node must not leave the VPN disconnected:
         // fall back to the node that was working before this switch.
         if (!running && previous.isNotEmpty && previous != id) {
@@ -2069,9 +2169,11 @@ class AppState extends ChangeNotifier {
             ? '10.9.0.2/24,fd09::2/64'
             : '$tunAddr,fd09::2/64';
       }
-      _diag('start server=$server paths=${effectivePaths(node)} '
-          'sni=${node.sni} domestic=${domestic == 'none' ? '' : domestic} '
-          'lanes=${lanesWire.isEmpty ? 0 : lanesWire.split('\n').length}');
+      _diag(
+        'start server=$server paths=${effectivePaths(node)} '
+        'sni=${node.sni} domestic=${domestic == 'none' ? '' : domestic} '
+        'lanes=${lanesWire.isEmpty ? 0 : lanesWire.split('\n').length}',
+      );
       try {
         final bi = await _ch.invokeMethod<dynamic>('bundleInfo');
         _diag('bundle $bi');
@@ -2089,6 +2191,10 @@ class AppState extends ChangeNotifier {
         'rules': rulesWire,
         'lanes': lanesWire,
         'autoReport': autoReport,
+        'mtu': node.mtu,
+        'fec': node.fec,
+        'look': node.look,
+        'transport': node.transport,
       });
       if (ok == true) {
         // startVpn only starts the service; wait for the core's handshake.
@@ -2096,6 +2202,7 @@ class AppState extends ChangeNotifier {
         // play icon while the tunnel was still connecting (so another tap
         // was ignored). Stay in “连接中” until S_UP or an error appears.
         var up = false;
+        const oldSession = '';
         var lastDiagRaw = '';
         var lastDiagStatus = '';
         var connectedPolls = 0;
@@ -2104,7 +2211,11 @@ class AppState extends ChangeNotifier {
           var vs = '';
           try {
             vs = await _ch.invokeMethod<String>('vpnStatus') ?? '';
-            if (vs == 'connected') { connectedPolls++; } else if (vs.isNotEmpty) { connectedPolls = 0; }
+            if (vs == 'connected') {
+              connectedPolls++;
+            } else if (vs.isNotEmpty) {
+              connectedPolls = 0;
+            }
             if (vs != lastDiagStatus) {
               lastDiagStatus = vs;
               _diag('vpnStatus=$vs');
@@ -2119,7 +2230,22 @@ class AppState extends ChangeNotifier {
             final st = RustStats.tryDecode(raw);
             if (st != null) {
               stats = st;
+              if (st.switching) {
+                // Hot switch handshake still running; the old session keeps
+                // carrying traffic. Wait for the new session or an error.
+                continue;
+              }
+              if (st.switchErr.isNotEmpty) {
+                lastError = st.switchErr;
+                break;
+              }
               if (st.up) {
+                // The service intent is asynchronous: until the switch request
+                // reaches Rust, stats still describe the old session. A new
+                // session id (or an explicit error) is the completion signal.
+                if (oldSession.isNotEmpty && st.session == oldSession) {
+                  continue;
+                }
                 up = true;
                 break;
               }
@@ -2164,8 +2290,11 @@ class AppState extends ChangeNotifier {
           } catch (_) {}
           stats = null;
           _lastReportedError = lastError;
-          await _reportAutomatic('connect-error', lastError,
-              logsOverride: diag);
+          await _reportAutomatic(
+            'connect-error',
+            lastError,
+            logsOverride: diag,
+          );
         }
       } else {
         lastError = '未授予 VPN 权限';
@@ -2306,14 +2435,24 @@ class AppState extends ChangeNotifier {
       if (host.isEmpty) continue;
       final tx = (row['tx'] as num?)?.toInt() ?? 0;
       final rx = (row['rx'] as num?)?.toInt() ?? 0;
-      final prev = _lastHostBytes[host] ?? const [0, 0];
-      final dtx = tx > prev[0] ? tx - prev[0] : 0;
-      final drx = rx > prev[1] ? rx - prev[1] : 0;
-      _lastHostBytes[host] = [tx, rx];
-      if (dtx == 0 && drx == 0) continue;
-      final v = hostToday[host] ?? [0, 0];
+      final dtx0 = (row['direct_tx'] as num?)?.toInt() ?? 0;
+      final drx0 = (row['direct_rx'] as num?)?.toInt() ?? 0;
+      final domestic = row['domestic'] == true;
+      final prev = _lastHostBytes[host] ?? const [0, 0, 0, 0];
+      final dtx = tx >= prev[0] ? tx - prev[0] : tx;
+      final drx = rx >= prev[1] ? rx - prev[1] : rx;
+      final ddtx = dtx0 >= prev[2] ? dtx0 - prev[2] : dtx0;
+      final ddrx = drx0 >= prev[3] ? drx0 - prev[3] : drx0;
+      _lastHostBytes[host] = [tx, rx, dtx0, drx0];
+      if (dtx == 0 && drx == 0 && ddtx == 0 && ddrx == 0 && !domestic) {
+        continue;
+      }
+      final v = hostToday[host] ?? [0, 0, 0, 0, 0];
       v[0] += dtx;
       v[1] += drx;
+      v[2] += ddtx;
+      v[3] += ddrx;
+      if (domestic) v[4] = 1;
       hostToday[host] = v;
       changed = true;
     }
@@ -2349,6 +2488,40 @@ class AppState extends ChangeNotifier {
       });
     return rows.take(n).toList();
   }
+
+  static bool isAddressHost(String host) {
+    final h = host.trim();
+    if (h.contains(':')) return true; // IPv6 or host:port
+    return RegExp(r'^\d{1,3}(\.\d{1,3}){3}').hasMatch(h);
+  }
+
+  /// Domains that are in a home-country address block yet still spent most of
+  /// their traffic through the tunnel. These are the "直连候选" — a user can
+  /// pin one with an exact domain rule.
+  List<MapEntry<String, List<int>>> directCandidates(int n) {
+    final rows =
+        hostToday.entries.where((e) {
+          final v = e.value;
+          if (v.length < 5 || v[4] == 0) return false;
+          final total = v[0] + v[1];
+          final direct = v[2] + v[3];
+          return total > 0 && total > direct && !isAddressHost(e.key);
+        }).toList()..sort((a, b) {
+          final sa = a.value[0] + a.value[1];
+          final sb = b.value[0] + b.value[1];
+          return sb.compareTo(sa);
+        });
+    return rows.take(n).toList();
+  }
+
+  /// Bytes saved by direct routes in the last [days] days (today included).
+  int directSaved(int days) {
+    final v = trafficWindow(days);
+    return v[2] + v[3];
+  }
+
+  /// All-time direct bytes kept in the 60-day ledger.
+  int directSavedAll() => directSaved(60);
 
   /// Today's per-app bytes, heaviest first.
   List<MapEntry<String, List<int>>> topApps(int n) {
@@ -2409,66 +2582,64 @@ class AppState extends ChangeNotifier {
     if (_polling) return;
     _polling = true;
     try {
-    try {
-      final raw = await _ch.invokeMethod<String>('stats') ?? '';
-      final s = RustStats.tryDecode(raw);
-      if (s != null) {
-        stats = s;
-        if (s.up && _isTransientStatsError(lastError)) lastError = '';
-        _sampleSpeed(s);
-        if (s.err.isNotEmpty && !s.up && !_isTransientStatsError(s.err)) {
-          _reportErrorOnce(s.err);
+      try {
+        final raw = await _ch.invokeMethod<String>('stats') ?? '';
+        final s = RustStats.tryDecode(raw);
+        if (s != null) {
+          stats = s;
+          if (s.up && _isTransientStatsError(lastError)) lastError = '';
+          _sampleSpeed(s);
+          if (s.err.isNotEmpty && !s.up && !_isTransientStatsError(s.err)) {
+            _reportErrorOnce(s.err);
+          }
         }
-      }
-      if (_pollCount++ % 4 == 0) {
-        try {
-          final fj = await _ch.invokeMethod<String>('flows') ?? '[]';
-          final dj = await _ch.invokeMethod<String>('decisions') ?? '[]';
-          final hj = await _ch.invokeMethod<String>('hosts') ?? '[]';
-          final aj = await _ch.invokeMethod<String>('appTraffic') ?? '[]';
-          liveFlows = _decodeRows(fj);
-          recentDecisions = _decodeRows(dj);
-          hostBytes = _decodeRows(hj);
-          appBytes = _decodeRows(aj);
-          _foldHosts();
-          _foldApps();
-        } catch (_) {}
-      }
-      final active = await _ch.invokeMethod<bool>('vpnActive') ?? false;
-      if (running &&
-          s != null &&
-          s.err.isNotEmpty &&
-          !s.up &&
-          !_isTransientStatsError(s.err)) {
-        lastError = s.err;
-        running = false;
-        since = null;
-        _stopTick();
-        stats = null;
-        _resetSpeed();
-        try {
-          await _ch.invokeMethod<bool>('stopVpn');
-        } catch (_) {}
-      }
-      if (!active && running) {
-        running = false;
-        since = null;
-        _stopTick();
-        if (s != null &&
+        if (_pollCount++ % 4 == 0) {
+          try {
+            final fj = await _ch.invokeMethod<String>('flows') ?? '[]';
+            final dj = await _ch.invokeMethod<String>('decisions') ?? '[]';
+            final hj = await _ch.invokeMethod<String>('hosts') ?? '[]';
+            final aj = await _ch.invokeMethod<String>('appTraffic') ?? '[]';
+            liveFlows = _decodeRows(fj);
+            recentDecisions = _decodeRows(dj);
+            hostBytes = _decodeRows(hj);
+            appBytes = _decodeRows(aj);
+            _foldHosts();
+            _foldApps();
+          } catch (_) {}
+        }
+        final active = await _ch.invokeMethod<bool>('vpnActive') ?? false;
+        if (running &&
+            s != null &&
             s.err.isNotEmpty &&
+            !s.up &&
             !_isTransientStatsError(s.err)) {
           lastError = s.err;
+          running = false;
+          since = null;
+          _stopTick();
+          stats = null;
+          _resetSpeed();
+          try {
+            await _ch.invokeMethod<bool>('stopVpn');
+          } catch (_) {}
         }
-        stats = null;
-        liveFlows = const [];
-        hostBytes = const [];
-        appBytes = const [];
-        _lastHostBytes = {};
-        _lastAppBytes = {};
-        _resetSpeed();
-      }
-    } catch (_) {}
-    if (_foreground) notifyListeners();
+        if (!active && running) {
+          running = false;
+          since = null;
+          _stopTick();
+          if (s != null && s.err.isNotEmpty && !_isTransientStatsError(s.err)) {
+            lastError = s.err;
+          }
+          stats = null;
+          liveFlows = const [];
+          hostBytes = const [];
+          appBytes = const [];
+          _lastHostBytes = {};
+          _lastAppBytes = {};
+          _resetSpeed();
+        }
+      } catch (_) {}
+      if (_foreground) notifyListeners();
     } finally {
       _polling = false;
     }
