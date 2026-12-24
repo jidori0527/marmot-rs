@@ -3,6 +3,8 @@
 // / 节点), 网络速度 as one card with two sparkline tiles, and 链路详情 folded
 // away (link health / FEC recovery / traffic counters) until asked for.
 
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -89,6 +91,7 @@ class _RunPageState extends State<RunPage> {
                                 }
                               : null,
                         ),
+                      _SpeedCard(s: s),
                       _SpeedTestCard(s: s),
                       const _OutboundCard(),
                       _DetailsToggle(
@@ -118,7 +121,7 @@ String _detailsSummary(AppState s) {
   if (s.connecting) return '连接中…';
   if (!s.isConnected) return '未运行';
   if (st == null || !st.hasLink) return '已连接 · 等待链路数据';
-  return '${st.rttMs.toStringAsFixed(0)} ms · 质量 ${_qualityOf(st.rttMs)}';
+  return '延迟 ${st.rttMs.toStringAsFixed(0)} ms · 丢包 ${st.lossPct.toStringAsFixed(1)}%';
 }
 
 Future<void> _showUpdateDialog(BuildContext context, ReleaseInfo info) async {
@@ -138,18 +141,30 @@ Future<void> _showUpdateDialog(BuildContext context, ReleaseInfo info) async {
           onPressed: () => Navigator.pop(ctx, false),
           child: const Text('稍后'),
         ),
-        if (info.apkUrl.isNotEmpty)
+        if (Platform.isAndroid && info.apkUrl.isNotEmpty)
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: FilledButton.styleFrom(
               backgroundColor: YamabikoColors.green,
             ),
             child: const Text('立即更新'),
+          )
+        else if (!Platform.isAndroid && info.url.isNotEmpty)
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: YamabikoColors.green,
+            ),
+            child: const Text('打开下载页'),
           ),
       ],
     ),
   );
   if (go != true || !context.mounted) return;
+  if (!Platform.isAndroid) {
+    await openExternal(info.url);
+    return;
+  }
   final ok = await downloadUpdate(info.apkUrl);
   if (!context.mounted) return;
   ScaffoldMessenger.of(context).showSnackBar(
@@ -432,37 +447,67 @@ class _SwitchButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final accent = YamabikoColors.green;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: busy ? null : onTap,
-      child: Container(
-        width: 58,
-        height: 58,
-        decoration: BoxDecoration(
-          color: accent,
-          shape: BoxShape.circle,
-          boxShadow: [
-            BoxShadow(
-              color: accent.withValues(alpha: 0.38),
-              blurRadius: 18,
-              spreadRadius: 1,
-              offset: const Offset(0, 6),
-            ),
-          ],
-        ),
-        child: busy
-            ? const Padding(
-                padding: EdgeInsets.all(18),
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Colors.white,
-                ),
-              )
-            : Icon(
-                connected ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                color: Colors.white,
-                size: 32,
+    final label = busy
+        ? (connected ? '正在断开' : '正在连接')
+        : (connected ? '断开' : '连接');
+    return Semantics(
+      button: true,
+      enabled: !busy,
+      label: label,
+      child: Tooltip(
+        message: label,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(26),
+            onTap: busy ? null : onTap,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 46),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              decoration: BoxDecoration(
+                color: accent,
+                borderRadius: BorderRadius.circular(23),
+                boxShadow: [
+                  BoxShadow(
+                    color: accent.withValues(alpha: 0.32),
+                    blurRadius: 14,
+                    spreadRadius: 0,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
               ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (busy)
+                    const SizedBox(
+                      width: 15,
+                      height: 15,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  else
+                    Icon(
+                      connected ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                  const SizedBox(width: 5),
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -708,9 +753,9 @@ class _SpeedTestCard extends StatelessWidget {
     } else if (!on) {
       sub = '连接后测当前节点的下载速度';
     } else if (mbps != null && s.speedTtfbMs > 0) {
-      sub = '首字节 ${s.speedTtfbMs} ms · 经隧道下载 10 MB';
+      sub = '首字节 ${s.speedTtfbMs} ms · 经隧道测速（最多 10 MB）';
     } else {
-      sub = '经隧道下载 10 MB，测当前节点的速度';
+      sub = '经隧道测速，最多下载 10 MB，测当前节点的速度';
     }
     return AppCard(
       child: Column(

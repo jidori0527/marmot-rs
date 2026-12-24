@@ -767,6 +767,11 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     final sp = await SharedPreferences.getInstance();
     await sp.setBool('auto_report', v);
+    if (Platform.isIOS) {
+      try {
+        await _ch.invokeMethod('setAutoReport', {'enabled': v});
+      } catch (_) {}
+    }
   }
 
   /// Empty/placeholder stats while the provider is still starting. These are
@@ -1449,13 +1454,14 @@ class AppState extends ChangeNotifier {
         'paths': effectivePaths(node),
         'rules': rulesWire,
         'lanes': lanesWire,
+        'autoReport': autoReport,
       });
       if (ok == true) {
         var up = false;
         var lastDiagRaw = '';
         var lastDiagStatus = '';
         var connectedPolls = 0;
-        for (var i = 0; i < 120; i++) {
+        for (var i = 0; i < 160; i++) {
           await Future.delayed(const Duration(milliseconds: 200));
           var vs = '';
           try {
@@ -1654,6 +1660,8 @@ class AppState extends ChangeNotifier {
   Future<void> runSpeedTest() async {
     if (speedTesting) return;
     speedTesting = true;
+    speedMbps = null;
+    speedTtfbMs = 0;
     speedError = '';
     notifyListeners();
     try {
@@ -1772,14 +1780,26 @@ class AppState extends ChangeNotifier {
       if (seen.add(key)) fresh.add(n);
     }
     final oldIds = subNodeIds.toSet();
+    final oldByKey = <String, String>{
+      for (final n in nodes)
+        if (oldIds.contains(n.id)) '${n.server}|${n.password}': n.id,
+    };
     nodes.removeWhere((n) => oldIds.contains(n.id));
-    // _newNodeId uses the clock; make sure no two share the same id.
-    final used = <String>{};
+    // Keep a subscription node's stable id across refreshes (and therefore
+    // its channel/active-node links). Only genuinely new endpoints get a new id.
+    final used = <String>{for (final n in nodes) n.id};
     for (final n in fresh) {
-      var id = _newNodeId();
-      var k = 0;
-      while (!used.add(id)) {
-        id = '${n.id}-${++k}';
+      final existing = oldByKey['${n.server}|${n.password}'];
+      late String id;
+      if (existing == null) {
+        id = _newNodeId();
+        var k = 0;
+        while (!used.add(id)) {
+          id = '${n.id}-${++k}';
+        }
+      } else {
+        id = existing;
+        used.add(id);
       }
       n.id = id;
       nodes.add(n);
@@ -1912,16 +1932,30 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> deleteNode(String id) async {
+    final wasActive = activeNodeId == id;
     nodes.removeWhere((n) => n.id == id);
-    if (activeNodeId == id) activeNodeId = nodes.isEmpty ? '' : nodes.first.id;
-    await _persistNodes();
-    notifyListeners();
+    if (wasActive) {
+      activeNodeId = nodes.isEmpty ? '' : nodes.first.id;
+      await _persistNodes();
+      if (isConnected) {
+        if (nodes.isNotEmpty) {
+          await restart();
+        } else {
+          await stop();
+        }
+      }
+    }
+    subNodeIds.removeWhere((x) => x == id);
+    if (wasActive) notifyListeners();
   }
 
   Future<void> selectNode(String id) async {
     if (id == activeNodeId) return;
     final previous = activeNodeId;
     activeNodeId = id;
+    speedMbps = null;
+    speedTtfbMs = 0;
+    speedError = '';
     await _persistNodes();
     notifyListeners();
     if (isConnected) {
@@ -1997,6 +2031,9 @@ class AppState extends ChangeNotifier {
 
   Future<void> start() async {
     if (busy || connecting || running) return;
+    speedMbps = null;
+    speedTtfbMs = 0;
+    speedError = '';
     final node = activeNode;
     if (node == null || node.server.isEmpty || node.password.isEmpty) {
       lastError = '先去「代理」里填好服务器和密码';
@@ -2051,6 +2088,7 @@ class AppState extends ChangeNotifier {
         'paths': effectivePaths(node),
         'rules': rulesWire,
         'lanes': lanesWire,
+        'autoReport': autoReport,
       });
       if (ok == true) {
         // startVpn only starts the service; wait for the core's handshake.
@@ -2061,7 +2099,7 @@ class AppState extends ChangeNotifier {
         var lastDiagRaw = '';
         var lastDiagStatus = '';
         var connectedPolls = 0;
-        for (var i = 0; i < 120; i++) {
+        for (var i = 0; i < 160; i++) {
           await Future.delayed(const Duration(milliseconds: 200));
           var vs = '';
           try {
@@ -2146,6 +2184,9 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> stop() async {
+    speedMbps = null;
+    speedTtfbMs = 0;
+    speedError = '';
     if (busy) return;
     busy = true;
     notifyListeners();

@@ -369,6 +369,7 @@ class _LiquidBackdropState extends State<LiquidBackdrop>
   Timer? _idle;
   bool _visible = true;
   bool _awake = true;
+  bool _reduceMotion = false;
 
   /// A slow breath nobody is looking at is heat: the painter rests until a
   /// touch wakes it again. 20 s of no touch is long enough to be unnoticed.
@@ -385,6 +386,21 @@ class _LiquidBackdropState extends State<LiquidBackdrop>
     // wake-up, so it runs only while the app is on screen and in use.
     _startTick();
     _armIdle();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    if (reduce == _reduceMotion) return;
+    _reduceMotion = reduce;
+    if (reduce) {
+      _stopTick();
+      _c.stop();
+    } else if (_visible && _awake && Design.instance.tokens.glass) {
+      if (!_c.isAnimating) _c.repeat(reverse: true);
+      _startTick();
+    }
   }
 
   @override
@@ -414,7 +430,7 @@ class _LiquidBackdropState extends State<LiquidBackdrop>
   /// A touch: the breath runs again, and stays up while the user is here.
   void _wake() {
     _awake = true;
-    if (_visible && Design.instance.tokens.glass) {
+    if (_visible && !_reduceMotion && Design.instance.tokens.glass) {
       if (!_c.isAnimating) _c.repeat(reverse: true);
       _startTick();
     }
@@ -449,9 +465,10 @@ class _LiquidBackdropState extends State<LiquidBackdrop>
       builder: (context, _) {
         final t = Design.instance.tokens;
         final dark = Theme.of(context).brightness == Brightness.dark;
-        if (!t.glass) {
-          // Flat: one calm tone behind white cards, no blobs to bend. Stop the
-          // clock too: a hidden animation still asks for a frame every vsync.
+        if (!t.glass || _reduceMotion) {
+          // Flat or reduced motion: one calm tone behind white cards, no blobs
+          // to bend. Stop the clock too: a hidden animation still asks for a
+          // frame every vsync.
           _stopTick();
           if (_c.isAnimating) _c.stop();
           return ColoredBox(
@@ -459,7 +476,7 @@ class _LiquidBackdropState extends State<LiquidBackdrop>
             child: widget.child,
           );
         }
-        if (_visible && _awake) {
+        if (_visible && _awake && !_reduceMotion) {
           _startTick();
           if (!_c.isAnimating) _c.repeat(reverse: true);
         }

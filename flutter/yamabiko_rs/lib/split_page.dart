@@ -1018,14 +1018,30 @@ class _SplitPageState extends State<SplitPage> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) => AlertDialog(
           title: const Text('新建通道'),
-          content: TextField(
-            controller: ctrl,
-            autofocus: true,
-            decoration: const InputDecoration(
-              labelText: '通道名（字母、数字、-、_）',
-              border: OutlineInputBorder(),
-              isDense: true,
-            ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: ctrl,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: '通道名（字母、数字、-、_）',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+              if (error != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  error!,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: YamabikoColors.red,
+                  ),
+                ),
+              ],
+            ],
           ),
           actions: [
             TextButton(

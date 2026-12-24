@@ -208,6 +208,12 @@ class _EmptyNodes extends StatelessWidget {
   }
 }
 
+String _nodeTag(NodeConfig node) {
+  if (node.look == 'tls') return 'TLS 握手';
+  if (node.obfs) return 'QUIC 伪装';
+  return 'QUIC 握手';
+}
+
 class _NodeRow extends StatelessWidget {
   final AppState s;
   final NodeConfig node;
@@ -227,6 +233,26 @@ class _NodeRow extends StatelessWidget {
         padding: const EdgeInsets.only(right: 20),
         child: const Icon(Icons.delete_outline, color: Colors.white),
       ),
+      confirmDismiss: (_) async {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('删除节点？'),
+            content: Text('将从本机移除「$name」，不会修改订阅源。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('删除'),
+              ),
+            ],
+          ),
+        );
+        return ok == true;
+      },
       onDismissed: (_) => s.deleteNode(node.id),
       child: InkWell(
         onTap: () => s.selectNode(node.id),
@@ -259,7 +285,7 @@ class _NodeRow extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 6),
-                        const FeatureTag('Chrome 握手', green: true),
+                        FeatureTag(_nodeTag(node)),
                       ],
                     ),
                     const SizedBox(height: 3),

@@ -2,6 +2,8 @@
 // 外观与主题, 分流与代理 (分流, 分应用代理), 运行诊断 (诊断日志), 设计 (设计参数) and
 // 版本与更新 (检查更新).
 
+import 'dart:io' show Platform;
+
 import 'package:flutter/material.dart';
 
 import 'app_state.dart';
@@ -162,18 +164,30 @@ class _SettingsPageState extends State<SettingsPage> {
             onPressed: () => Navigator.pop(ctx, false),
             child: const Text('稍后'),
           ),
-          if (info.apkUrl.isNotEmpty)
+          if (Platform.isAndroid && info.apkUrl.isNotEmpty)
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
               style: FilledButton.styleFrom(
                 backgroundColor: YamabikoColors.green,
               ),
               child: const Text('立即更新'),
+            )
+          else if (!Platform.isAndroid && info.url.isNotEmpty)
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: YamabikoColors.green,
+              ),
+              child: const Text('打开下载页'),
             ),
         ],
       ),
     );
     if (go != true || !mounted) return;
+    if (!Platform.isAndroid) {
+      await openExternal(info.url);
+      return;
+    }
     final ok = await downloadUpdate(info.apkUrl);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -183,7 +197,7 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   String _perAppLine(AppState s) {
-    if (s.perAppMode == 'off') return '关闭 · 全部应用走隧道';
+    if (s.perAppMode == 'off') return '关闭 · 所有应用均经隧道';
     if (s.perAppMode == 'allow') return '仅选中的 ${s.perApp.length} 个应用走隧道';
     return '${s.perApp.length} 个应用不走隧道';
   }
