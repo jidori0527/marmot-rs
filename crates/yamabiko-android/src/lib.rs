@@ -115,6 +115,9 @@ fn reset_stats() {
     if let Ok(mut g) = S_OWNERS_UPDATE.lock() {
         *g = None;
     }
+    if let Ok(mut g) = S_PATHS_JSON.lock() {
+        g.clear();
+    }
 }
 
 fn json_escape(s: &str) -> String {
@@ -319,14 +322,21 @@ fn collect_rules(rules_text: &str) -> String {
 /// The node listens on a small range (15300-15307). If the configured port
 /// gets no answer, probe the other ports in parallel and connect to whichever
 /// answers first. Cheap (0.9s) and only runs after a real no-answer.
+///
+/// Always probe the standard range: hop ranges and hand-entered nodes can use
+/// any port, and feedback showed failures on 50087/20638 that never reached
+/// the old 15000-15999-only fallback.
+fn fallback_ports(base: u16) -> Vec<u16> {
+    (15300..=15307).filter(|p| *p != base).collect()
+}
+
 fn scan_adjacent_port(server: &str, psk: [u8; 32], sni: &str) -> Option<String> {
     let i = server.rfind(':')?;
     let base: u16 = server[i + 1..].parse().ok()?;
-    let candidate_ports: Vec<u16> = if (15000..=15999).contains(&base) {
-        (15300..=15307).filter(|p| *p != base).collect()
-    } else {
+    let candidate_ports = fallback_ports(base);
+    if candidate_ports.is_empty() {
         return None;
-    };
+    }
     let host = &server[..i];
     let results: Vec<(u64, String)> = std::thread::scope(|scope| {
         let handles: Vec<_> = candidate_ports
@@ -535,7 +545,7 @@ fn run_tun(
         None => {
             log(&format!("handshake: {last_err}"));
             let hint = if last_err.contains("no answer") {
-                "（无应答：节点可能仍是 310 之前的 wire 1 版本，或端口被屏蔽；把节点升级到 310.34）"
+                "（节点无应答：可能离线、端口被屏蔽，或仍是 310 之前版本；请确认节点在线后重试）"
             } else {
                 ""
             };
@@ -1492,5 +1502,31 @@ mod tests {
         assert_eq!(route_domestic("none"), None);
         assert_eq!(route_domestic("zz"), None);
         assert_eq!(route_domestic("cnn"), None);
+    }
+
+    #[test]
+    fn fallback_ports_always_scan_standard_range() {
+        let custom = fallback_ports(20638);
+        assert_eq!(custom.len(), 8);
+        assert!(custom.contains(&15300));
+        assert!(custom.contains(&15307));
+
+        let standard = fallback_ports(15303);
+        assert_eq!(standard.len(), 7);
+        assert!(!standard.contains(&15303));
+        assert!(standard.contains(&15300));
+    }
+
+    #[test]
+    fn reset_stats_drops_stale_path_snapshot() {
+        S_PATHS_JSON
+            .lock()
+            .unwrap()
+            .push_str("[{\"id\":0,\"active\":true,\"tx_bytes\":123}]");
+        S_SESSION.store(7, Ordering::Relaxed);
+        reset_stats();
+        assert!(S_PATHS_JSON.lock().unwrap().is_empty());
+        assert_eq!(S_SESSION.load(Ordering::Relaxed), 0);
+        assert!(!S_UP.load(Ordering::Relaxed));
     }
 }
