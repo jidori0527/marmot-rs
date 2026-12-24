@@ -4,7 +4,9 @@ on:
   push:
     paths:
       - "ios/**"
+      - "crates/tsubasa-core/**"
       - "crates/yamabiko-ios/**"
+      - "crates/yamabiko-android/**"
       - "flutter/yamabiko_rs/**"
       - ".github/workflows/ios.yml"
 permissions:
@@ -22,6 +24,10 @@ jobs:
           flutter-version: "3.50.3"
           channel: stable
           cache: true
+      - name: Core and bridge tests
+        run: |
+          cargo test -p tsubasa-core -p yamabiko-ios -p yamabiko-android
+          (cd flutter/yamabiko_rs && flutter pub get && flutter test)
       - name: Build Rust iOS static library
         run: |
           cargo build --release --target aarch64-apple-ios -p yamabiko-ios
