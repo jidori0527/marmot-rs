@@ -25,7 +25,7 @@ use crate::rules::{self, Action, RuleSet, Sniff};
 use crate::stream::Conn;
 
 const MTU: usize = 1500;
-const SOCK_BUF: usize = 512 * 1024;
+const SOCK_BUF: usize = 256 * 1024;
 const MAX_FLOWS: usize = 64;
 
 struct TunDev {
@@ -180,6 +180,7 @@ pub struct NetStack {
     host_bytes: HashMap<String, (u64, u64)>,
     app_bytes: HashMap<String, (u64, u64)>,
     udp_flows: HashMap<String, UdpFlow>,
+    last_udp_sweep: StdInstant,
     /// Number of tunnel connections (default lane + configured lanes).
     lanes: usize,
     route: RouteCfg,
@@ -241,6 +242,7 @@ impl NetStack {
             host_bytes: HashMap::new(),
             app_bytes: HashMap::new(),
             udp_flows: HashMap::new(),
+            last_udp_sweep: StdInstant::now(),
             lanes: 1,
             route: RouteCfg::default(),
             rules: RuleSet::default(),
@@ -718,6 +720,15 @@ impl NetStack {
             return;
         }
         let now = StdInstant::now();
+        // Once the table is merely full, a full retain on every packet is a
+        // hot-path tax. Expire rows at most every 10 s; only the hard 1024
+        // cap forces an immediate trim.
+        if self.udp_flows.len() <= 1024
+            && now.saturating_duration_since(self.last_udp_sweep) < Duration::from_secs(10)
+        {
+            return;
+        }
+        self.last_udp_sweep = now;
         self.udp_flows.retain(|_, f| now.saturating_duration_since(f.last) < Duration::from_secs(300));
         while self.udp_flows.len() > 1024 {
             let oldest = self.udp_flows.iter().min_by_key(|(_, f)| f.last).map(|(k, _)| k.clone());

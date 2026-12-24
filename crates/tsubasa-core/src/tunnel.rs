@@ -183,7 +183,10 @@ struct Fields {
 }
 
 pub struct Tunnel {
-    socks: Vec<UdpSocket>,
+    /// Fixed slots for the session's path ids. A slot is `None` while its
+    /// background handshake is pending; extra paths attach as they succeed.
+    socks: Vec<Option<UdpSocket>>,
+    pending_paths: Option<std::sync::mpsc::Receiver<(u8, UdpSocket)>>,
     pub session: Session,
     shaper: Option<DataShaper>,
     seq: u32,
@@ -297,30 +300,53 @@ impl Tunnel {
         sock.set_read_timeout(None).ok();
         sock.set_nonblocking(true).ok();
 
-        let mut socks = vec![sock];
+        let mut socks = vec![Some(sock)];
         let mut states = vec![PathState::new()];
+        let mut pending_paths = None;
         if n > 1 {
-            let peer = socks[0].peer_addr().map_err(|e| format!("peer addr: {e}"))?;
-            let now = Instant::now();
+            let peer = socks[0]
+                .as_ref()
+                .and_then(|s| s.peer_addr().ok())
+                .ok_or_else(|| "peer addr: unknown".to_string())?;
             let extra_wait = (handshake_rtt * 2 + Duration::from_millis(400))
                 .clamp(Duration::from_millis(600), Duration::from_secs(2));
+            let (tx, rx) = std::sync::mpsc::channel::<(u8, UdpSocket)>();
             for i in 1..n {
                 let bind = if peer.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
                 let s = match UdpSocket::bind(bind) {
                     Ok(s) => s,
-                    Err(_) => continue,
+                    Err(_) => {
+                        socks.push(None);
+                        states.push(PathState::new());
+                        continue;
+                    }
                 };
                 if s.connect(peer).is_err() {
+                    socks.push(None);
+                    states.push(PathState::new());
                     continue;
                 }
                 Self::tune_udp(&s);
-                let _ = extra_path_handshake(&s, psk, sni, session.id(), i as u8, extra_wait);
-                s.set_read_timeout(None).ok();
-                s.set_nonblocking(true).ok();
-                socks.push(s);
+                socks.push(None);
                 states.push(PathState::new());
-                let _ = now;
+                let tx = tx.clone();
+                let sni_owned = sni.to_string();
+                let sid = session.id();
+                let path_id = i as u8;
+                // A path joins in its own thread. The main route is usable
+                // immediately; only successful joins ever enter `socks`.
+                let _ = std::thread::Builder::new()
+                    .name(format!("tsubasa-path-{i}"))
+                    .spawn(move || {
+                        if extra_path_handshake(&s, psk, &sni_owned, sid, path_id, extra_wait) {
+                            s.set_read_timeout(None).ok();
+                            s.set_nonblocking(true).ok();
+                            let _ = tx.send((path_id, s));
+                        }
+                    });
             }
+            drop(tx);
+            pending_paths = Some(rx);
         }
         let now = Instant::now();
         let mut fields = Fields::default();
@@ -336,6 +362,7 @@ impl Tunnel {
         fields.want_hops = session.peer_caps() & (1 << 6) != 0;
         Ok(Tunnel {
             socks,
+            pending_paths,
             session,
             shaper: Some(DataShaper::new(&psk, true)),
             seq: 0,
@@ -354,22 +381,29 @@ impl Tunnel {
     }
 
     pub fn path_count(&self) -> usize {
-        self.paths.len()
+        self.socks.iter().filter(|s| s.is_some()).count()
+    }
+
+    fn path_dead(st: &PathState) -> bool {
+        st.sent > 0
+            && st
+                .last_heard
+                .map(|t| t.elapsed() > Duration::from_secs(15))
+                .unwrap_or_else(|| {
+                    st.last_send
+                        .map(|t| t.elapsed() > Duration::from_secs(15))
+                        .unwrap_or(false)
+                })
     }
 
     /// What each path of this session looks like now (for the tracks card).
     pub fn path_stats(&self) -> Vec<PathStat> {
         let mut out = Vec::with_capacity(self.paths.len());
         for (i, st) in self.paths.iter().enumerate() {
-            let dead = st.sent > 0
-                && st
-                    .last_heard
-                    .map(|t| t.elapsed() > Duration::from_secs(15))
-                    .unwrap_or_else(|| {
-                        st.last_send
-                            .map(|t| t.elapsed() > Duration::from_secs(15))
-                            .unwrap_or(false)
-                    });
+            if self.socks.get(i).and_then(|s| s.as_ref()).is_none() {
+                continue;
+            }
+            let dead = Self::path_dead(st);
             out.push(PathStat {
                 id: i as u8,
                 active: st.sent > 0 && !dead,
@@ -423,9 +457,7 @@ impl Tunnel {
     }
 
     fn next_path(&mut self) -> usize {
-        let p = self.rr % self.socks.len();
-        self.rr = self.rr.wrapping_add(1);
-        p
+        choose_path(&self.socks, &self.paths, &mut self.rr)
     }
 
     /// Seal one version-2 plaintext on `path`, shape it, write it and remember
@@ -451,7 +483,10 @@ impl Tunnel {
             wire = s.wrap(&wire);
         }
         let now = Instant::now();
-        let sock = &self.socks[path];
+        let sock = match self.socks.get(path).and_then(|s| s.as_ref()) {
+            Some(s) => s,
+            None => return Ok(()),
+        };
         match sock.send(&wire) {
             Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -551,12 +586,21 @@ impl Tunnel {
 
     /// The UDP socket's descriptor, for a host that polls it beside a TUN fd.
     pub fn raw_fd(&self) -> RawFd {
-        self.socks[0].as_raw_fd()
+        self.socks
+            .iter()
+            .flatten()
+            .next()
+            .map(|s| s.as_raw_fd())
+            .unwrap_or(-1)
     }
 
-    /// Every path's socket descriptor, in path order.
+    /// Every connected path's socket descriptor, in path-id order.
     pub fn raw_fds(&self) -> Vec<RawFd> {
-        self.socks.iter().map(|s| s.as_raw_fd()).collect()
+        self.socks
+            .iter()
+            .flatten()
+            .map(|s| s.as_raw_fd())
+            .collect()
     }
 
     /// Seal one STREAM-channel packet (`build_stream`, type 0x0f) and send it.
@@ -597,26 +641,69 @@ impl Tunnel {
     /// token: the server's stream connection belongs to the token, not the
     /// session, so flows survive a re-handshake (`streams.go` in tsubasa).
     pub fn reconnect(&mut self, timeout: Duration) -> Result<(), String> {
-        let peer = self.socks.first().and_then(|s| s.peer_addr().ok())
+        let peer = self
+            .socks
+            .iter()
+            .flatten()
+            .next()
+            .and_then(|s| s.peer_addr().ok())
             .ok_or_else(|| "reconnect: no peer".to_string())?;
         let bind = if peer.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
         let sock = UdpSocket::bind(bind).map_err(|e| format!("reconnect bind: {e}"))?;
         sock.connect(peer).map_err(|e| format!("reconnect connect: {e}"))?;
-        let paths = self.socks.len();
+        let paths = self.path_count();
         let fresh = Self::connect_look_paths(sock, self.psk, &self.sni, timeout, paths)?;
         *self = fresh;
         Ok(())
     }
 
+    /// Attach extra path sockets whose background handshake has completed.
+    fn poll_pending_paths(&mut self) {
+        let mut incoming = Vec::new();
+        let mut disconnected = false;
+        if let Some(rx) = self.pending_paths.as_ref() {
+            loop {
+                match rx.try_recv() {
+                    Ok(item) => incoming.push(item),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+        }
+        for (id, sock) in incoming {
+            let idx = id as usize;
+            if let Some(slot) = self.socks.get_mut(idx) {
+                if slot.is_none() {
+                    *slot = Some(sock);
+                    if let Some(st) = self.paths.get_mut(idx) {
+                        st.last_heard = Some(Instant::now());
+                    }
+                }
+            }
+        }
+        if disconnected {
+            self.pending_paths = None;
+        }
+    }
+
     /// One round of the version-2 side channel: when this path has a report
     /// owed and nothing else went, send it as a datagram of fields alone.
     pub fn idle_tick(&mut self, _wait: Duration) {
+        self.poll_pending_paths();
         if self.last_out.elapsed() >= Duration::from_secs(15) {
             for i in 0..self.socks.len() {
-                self.send_keepalive_on(i);
+                if self.socks[i].is_some() {
+                    self.send_keepalive_on(i);
+                }
             }
         }
         for i in 0..self.socks.len() {
+            if self.socks[i].is_none() {
+                continue;
+            }
             let owed = self.paths[i].recv_owed && self.fields.every_us > 0;
             if owed {
                 self.send_fields_on(i, false);
@@ -633,6 +720,7 @@ impl Tunnel {
     /// Like `poll_ip`, and also the STREAM-channel packets (`0x0f`) that
     /// arrived: (token, stream-layer packet) for the `stream::Conn`.
     pub fn poll_mixed(&mut self, wait: Duration) -> (Vec<Vec<u8>>, Vec<(u32, Vec<u8>)>) {
+        self.poll_pending_paths();
         let mut ips = Vec::new();
         let mut streams = Vec::new();
         let ms = wait.as_millis().min(60_000) as i32;
@@ -641,29 +729,48 @@ impl Tunnel {
             events: 0,
             revents: 0,
         }; MAX_PATHS];
-        let count = self.socks.len().min(MAX_PATHS);
-        for (i, s) in self.socks.iter().take(count).enumerate() {
-            fds[i] = libc::pollfd {
-                fd: s.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
+        let active: Vec<usize> = self
+            .socks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.as_ref().map(|_| i))
+            .take(MAX_PATHS)
+            .collect();
+        let count = active.len();
+        if count == 0 {
+            return (ips, streams);
+        }
+        for (slot, &i) in active.iter().enumerate() {
+            if let Some(s) = self.socks[i].as_ref() {
+                fds[slot] = libc::pollfd {
+                    fd: s.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+            }
         }
         let rc = unsafe { libc::poll(fds.as_mut_ptr(), count as libc::nfds_t, ms) };
         if rc <= 0 {
             return (ips, streams);
         }
         let mut buf = [0u8; 4096];
-        for (i, pfd) in fds.iter().take(count).enumerate() {
+        for (slot, pfd) in fds.iter().take(count).enumerate() {
             if pfd.revents & libc::POLLIN == 0 {
                 continue;
             }
+            let slot_index = active[slot];
             loop {
-                match self.socks[i].recv(&mut buf) {
-                    Ok(n) => self.handle_wire(&buf[..n], &mut ips, &mut streams),
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(_) => break,
-                }
+                let n = {
+                    let Some(sock) = self.socks[slot_index].as_ref() else {
+                        break;
+                    };
+                    match sock.recv(&mut buf) {
+                        Ok(n) => n,
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(_) => break,
+                    }
+                };
+                self.handle_wire(&buf[..n], &mut ips, &mut streams);
             }
         }
         (ips, streams)
@@ -859,6 +966,37 @@ impl Tunnel {
     }
 }
 
+/// Pick a connected, live path. Avoid paths with >=20% measured loss while
+/// a healthier path exists; if every path is dead, return any socket so the
+/// reconnect timer can run instead of panicking on an empty vector.
+fn choose_path(socks: &[Option<UdpSocket>], paths: &[PathState], rr: &mut usize) -> usize {
+    let n = socks.len().min(paths.len());
+    if n == 0 {
+        return 0;
+    }
+    let mut live = Vec::with_capacity(n);
+    let mut healthy = Vec::with_capacity(n);
+    for i in 0..n {
+        if socks[i].is_none() || Tunnel::path_dead(&paths[i]) {
+            continue;
+        }
+        live.push(i);
+        if paths[i].loss.unwrap_or(0.0) < 0.20 {
+            healthy.push(i);
+        }
+    }
+    let pool: &[usize] = if !healthy.is_empty() {
+        &healthy
+    } else if !live.is_empty() {
+        &live
+    } else {
+        return socks.iter().position(|s| s.is_some()).unwrap_or(0);
+    };
+    let p = pool[*rr % pool.len()];
+    *rr = (*rr).wrapping_add(1);
+    p
+}
+
 /// A further path's look handshake: same ClientHello, with this session's id
 /// and `path` in the hybrid fields.  Returns true once the server answered.
 fn extra_path_handshake(
@@ -934,4 +1072,37 @@ pub fn ipv4_len(ip: &[u8]) -> Option<usize> {
         return None;
     }
     Some(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn socket() -> Option<UdpSocket> {
+        Some(UdpSocket::bind("127.0.0.1:0").unwrap())
+    }
+
+    #[test]
+    fn path_picker_skips_dead_pending_and_lossy_paths() {
+        let socks = vec![socket(), None, socket(), socket()];
+        let mut paths: Vec<PathState> = (0..4).map(|_| PathState::new()).collect();
+        paths[0].sent = 1;
+        paths[0].last_heard = Some(Instant::now() - Duration::from_secs(20));
+        paths[2].loss = Some(0.50);
+        paths[3].loss = Some(0.01);
+        let mut rr = 0;
+        for _ in 0..4 {
+            assert_eq!(choose_path(&socks, &paths, &mut rr), 3);
+        }
+    }
+
+    #[test]
+    fn path_picker_never_picks_an_unsettled_slot() {
+        let socks = vec![socket(), None];
+        let paths: Vec<PathState> = (0..2).map(|_| PathState::new()).collect();
+        let mut rr = 0;
+        for _ in 0..6 {
+            assert_eq!(choose_path(&socks, &paths, &mut rr), 0);
+        }
+    }
 }
