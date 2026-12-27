@@ -1127,7 +1127,7 @@ fn run_tun(
                 wait_ms = wait_ms.min(due.max(1));
             }
         }
-        let mut fds: Vec<libc::pollfd> = Vec::with_capacity(1 + tunnel.path_count());
+        let mut fds: Vec<libc::pollfd> = Vec::with_capacity(2 + tunnel.path_count() + 4 * lane_tunnels.len());
         let mut tun_events = libc::POLLIN;
         if !tun_pending.is_empty() {
             tun_events |= libc::POLLOUT;
@@ -1143,6 +1143,19 @@ fn run_tun(
                 events: libc::POLLIN,
                 revents: 0,
             });
+        }
+        // Every lane tunnel's sockets take part in the poll too: a channel that
+        // is downloading while the main path is quiet used to wait for the next
+        // timer tick, because lanes were only looked at with a zero timeout
+        // after something else woke the loop.
+        for lt in lane_tunnels.iter() {
+            for sfd in lt.raw_fds() {
+                fds.push(libc::pollfd {
+                    fd: sfd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                });
+            }
         }
         let wfd = WAKE_R.load(Ordering::Relaxed);
         let wake_idx = if wfd >= 0 {

@@ -1753,18 +1753,20 @@ class AppState extends ChangeNotifier {
           final tls = uri.scheme == 'https';
           final host = uri.host;
           final port = uri.hasPort ? uri.port : (tls ? 443 : 80);
-          String? ip;
+          final ips = <String>[];
           try {
             final addrs = await InternetAddress.lookup(host)
                 .timeout(const Duration(seconds: 6));
+            // IPv4 first (as before), then IPv6: a host with only AAAA
+            // records used to end at "域名解析失败".
             for (final a in addrs) {
-              if (a.type == InternetAddressType.IPv4) {
-                ip = a.address;
-                break;
-              }
+              if (a.type == InternetAddressType.IPv4) ips.add(a.address);
+            }
+            for (final a in addrs) {
+              if (a.type == InternetAddressType.IPv6) ips.add('[${a.address}]');
             }
           } catch (_) {}
-          if (ip == null) {
+          if (ips.isEmpty) {
             speedError = '测速失败：域名解析失败';
           } else {
             const bytes = 10 * 1024 * 1024;
@@ -1781,20 +1783,27 @@ class AppState extends ChangeNotifier {
                 'Accept: */*\r\n'
                 'Connection: close\r\n'
                 '\r\n';
-            final raw = await _ch.invokeMethod<String>('fetch', {
-              'addr': '$ip:$port',
-              'request': req,
-              'maxBytes': bytes + 65536,
-              'timeoutMs': 30000,
-              'tlsHost': tls ? host : '',
-            });
-            final m = jsonDecode(raw ?? '') as Map<String, dynamic>;
-            if (m['ok'] == true) {
-              speedMbps = (m['mbps'] as num?)?.toDouble();
-              speedTtfbMs = (m['ttfb_ms'] as num?)?.toInt() ?? 0;
-            } else {
-              final msg = '${m['error'] ?? ''}'.trim();
-              speedError = '测速失败：${msg.isEmpty ? '核心没有返回' : msg}';
+            var lastError = '';
+            var done = false;
+            for (final ip in ips) {
+              final raw = await _ch.invokeMethod<String>('fetch', {
+                'addr': '$ip:$port',
+                'request': req,
+                'maxBytes': bytes + 65536,
+                'timeoutMs': 30000,
+                'tlsHost': tls ? host : '',
+              });
+              final m = jsonDecode(raw ?? '') as Map<String, dynamic>;
+              if (m['ok'] == true) {
+                speedMbps = (m['mbps'] as num?)?.toDouble();
+                speedTtfbMs = (m['ttfb_ms'] as num?)?.toInt() ?? 0;
+                done = true;
+                break;
+              }
+              lastError = '${m['error'] ?? ''}'.trim();
+            }
+            if (!done) {
+              speedError = '测速失败：${lastError.isEmpty ? '核心没有返回' : lastError}';
             }
           }
         }
