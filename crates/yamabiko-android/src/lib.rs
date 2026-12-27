@@ -64,31 +64,50 @@ static S_FOREGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// traffic, and the app waits on `switching` instead of trusting `up`.
 static S_SWITCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A wakeup descriptor for the poll loop: a fetch request or a hot-switch
+/// Wakeup descriptors for the poll loop: a fetch request or a hot-switch
 /// result arrives from another thread while the loop sleeps (up to one second
-/// when idle). Writing one byte's worth of eventfd value makes poll return at
-/// once instead of waiting for the next timeout.
-static WAKE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+/// when idle). Writing a byte makes poll return at once. A self-pipe works on
+/// Linux/Android and on the macOS host where CI runs the unit tests.
+static WAKE_R: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+static WAKE_W: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 fn wake_init() {
-    if WAKE_FD.load(Ordering::Relaxed) >= 0 { return; }
-    let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-    if fd >= 0 { WAKE_FD.store(fd, Ordering::Relaxed); }
+    if WAKE_R.load(Ordering::Relaxed) >= 0 { return; }
+    let mut fds = [-1i32; 2];
+    #[cfg(target_os = "linux")]
+    let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    #[cfg(not(target_os = "linux"))]
+    let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
+    if rc != 0 { return; }
+    #[cfg(not(target_os = "linux"))]
+    unsafe {
+        for fd in fds {
+            let fl = libc::fcntl(fd, libc::F_GETFL);
+            libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+            let cfl = libc::fcntl(fd, libc::F_GETFD);
+            libc::fcntl(fd, libc::F_SETFD, cfl | libc::FD_CLOEXEC);
+        }
+    }
+    WAKE_R.store(fds[0], Ordering::Relaxed);
+    WAKE_W.store(fds[1], Ordering::Relaxed);
 }
 
 fn wake() {
-    let fd = WAKE_FD.load(Ordering::Relaxed);
+    let fd = WAKE_W.load(Ordering::Relaxed);
     if fd >= 0 {
-        let one: u64 = 1;
-        unsafe { libc::write(fd, &one as *const u64 as *const libc::c_void, 8); }
+        let b: u8 = 1;
+        unsafe { libc::write(fd, &b as *const u8 as *const libc::c_void, 1); }
     }
 }
 
 fn wake_drain() {
-    let fd = WAKE_FD.load(Ordering::Relaxed);
+    let fd = WAKE_R.load(Ordering::Relaxed);
     if fd >= 0 {
-        let mut buf = 0u64;
-        unsafe { libc::read(fd, &mut buf as *mut u64 as *mut libc::c_void, 8); }
+        let mut b = [0u8; 64];
+        loop {
+            let n = unsafe { libc::read(fd, b.as_mut_ptr() as *mut libc::c_void, b.len()) };
+            if n <= 0 { break; }
+        }
     }
 }
 static S_SWITCH_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -1120,7 +1139,7 @@ fn run_tun(
                 revents: 0,
             });
         }
-        let wfd = WAKE_FD.load(Ordering::Relaxed);
+        let wfd = WAKE_R.load(Ordering::Relaxed);
         let wake_idx = if wfd >= 0 {
             fds.push(libc::pollfd { fd: wfd, events: libc::POLLIN, revents: 0 });
             Some(fds.len() - 1)
