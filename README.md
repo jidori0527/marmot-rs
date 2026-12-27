@@ -185,3 +185,8 @@ flutter build apk --release   # → build/app/outputs/flutter-apk/app-release.ap
 
 `android/`（仓库根）是 M2 的无 UI 纯 Kotlin 壳，保留作最小复现；日常用的是
 `flutter/yamabiko_rs`（同一个 applicationId `dev.yamabiko.rust`，两者互相覆盖安装）。
+
+
+## 许可证与来源
+
+本项目是 [AFK-in-RL/tsubasa](https://github.com/AFK-in-RL/tsubasa)（及基于它的 yamabiko 客户端）的 Rust 客户端移植与衍生作品，仅限非商业用途。完整条款见 [LICENSE](LICENSE)（PolyForm Noncommercial License 1.0.0），版权要求署名见 [NOTICE](NOTICE)。
