@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import NetworkExtension
 import os
 
@@ -11,6 +12,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   private var watchTimer: DispatchSourceTimer?
   private var statsTimer: DispatchSourceTimer?
   private var statsWritten: [String: String] = [:]
+  private var pathMonitor: NWPathMonitor?
   private let outQueue = DispatchQueue(label: "marmot.out")
   private let readQueue = DispatchQueue(label: "marmot.in")
   private var trace: [String] = []
@@ -94,6 +96,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         self.startOutLoop()
         self.startStatsWriter()
         self.watchCore()
+        self.startPathMonitor()
         completionHandler(nil)
       }
     }
@@ -202,6 +205,22 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     statsTimer = timer
   }
 
+  /// Read the system's network path: when it changes (Wi-Fi to cellular, a
+  /// new interface coming up) tell the core so it reconnects at once.
+  private func startPathMonitor() {
+    pathMonitor?.cancel()
+    let mon = NWPathMonitor()
+    var first = true  // the monitor reports the current path at once; skip it
+    mon.pathUpdateHandler = { [weak self] path in
+      if first { first = false; return }
+      guard path.status == .satisfied else { return }
+      self?.note("network path changed")
+      ym_path_changed()
+    }
+    mon.start(queue: .global(qos: .utility))
+    pathMonitor = mon
+  }
+
   /// A core that ended by itself takes the VPN down with it, with its error.
   /// Upstream's iOS extension does the same (watchCore/cancelTunnelWithError).
   private func watchCore() {
@@ -234,6 +253,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     outTimer?.cancel(); outTimer = nil
     watchTimer?.cancel(); watchTimer = nil
     statsTimer?.cancel(); statsTimer = nil
+    pathMonitor?.cancel(); pathMonitor = nil
     ym_stop()
     relay?.stop(); relay = nil
     completionHandler()

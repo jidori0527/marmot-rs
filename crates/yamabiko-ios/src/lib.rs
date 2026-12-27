@@ -21,6 +21,7 @@ use tsubasa_core::rules::RuleSet;
 use tsubasa_core::stream::conn::{Config as StreamConfig, Conn};
 use tsubasa_core::tunnel::Tunnel;
 
+static PATH_CHANGED: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 static ENGINE: OnceLock<Mutex<Option<thread::JoinHandle<()>>>> = OnceLock::new();
 static READY: AtomicI32 = AtomicI32::new(0);
@@ -288,6 +289,7 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
     let mut tokens: Vec<u32> = vec![token];
     for i in 0..lane_tunnels.len() { tokens.push(token.wrapping_add((i + 1) as u32)); }
     let mut fetch_job: Option<FetchDrive> = None;
+    let mut reconnect_rx: Option<std::sync::mpsc::Receiver<Result<Tunnel, String>>> = None;
 
     READY.store(1, Ordering::SeqCst);
     let mut tun_in = 0u64; let mut tun_out = 0u64; let mut sfx = 0u64; let mut sfrx = 0u64;
@@ -471,11 +473,18 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
         for t in lane_tunnels.iter_mut() {
             t.idle_tick(Duration::from_millis(0));
         }
-        if tunnel.needs_reconnect() {
-            let quiet = tunnel.quiet_for();
-            match tunnel.reconnect(Duration::from_secs(6)) {
-                Ok(()) => {
-                    log(&format!("session reconnected after {}s of silence", quiet.as_secs()));
+        if reconnect_rx.is_some() {
+            let res = reconnect_rx.as_ref().unwrap().try_recv();
+            match res {
+                Ok(Ok(fresh)) => {
+                    reconnect_rx = None;
+                    let quiet = tunnel.quiet_for();
+                    let sid = fresh.session.id();
+                    tunnel = fresh;
+                    log(&format!(
+                        "session reconnected in background after {}s of silence (session {:08x})",
+                        quiet.as_secs(), sid
+                    ));
                     if quiet > Duration::from_secs(120) {
                         // The server drops a stream connection after two minutes
                         // with nothing on it. Past that a late re-handshake
@@ -502,7 +511,33 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
                     }
                     for c in conns.iter_mut() { c.ping(); }
                 }
-                Err(e) => log(&format!("reconnect: {e}")),
+                Ok(Err(e)) => {
+                    reconnect_rx = None;
+                    log(&format!("reconnect: {e}"));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => reconnect_rx = None,
+            }
+        }
+        let path_changed = PATH_CHANGED.swap(false, Ordering::SeqCst);
+        if (tunnel.needs_reconnect() || path_changed) && reconnect_rx.is_none() {
+            if let Some(peer) = tunnel.peer_addr() {
+                let psk = tunnel.psk();
+                let sni = tunnel.sni();
+                let paths = tunnel.path_count().max(1);
+                let quiet = tunnel.quiet_for();
+                let (tx, rx) = std::sync::mpsc::channel();
+                reconnect_rx = Some(rx);
+                log(&format!(
+                    "session silent for {}s; dialing a fresh one in the background",
+                    quiet.as_secs()
+                ));
+                let _ = std::thread::Builder::new()
+                    .name("tsubasa-reconnect".into())
+                    .spawn(move || {
+                        let r = Tunnel::connect_look_peer(peer, psk, &sni, Duration::from_secs(6), paths);
+                        let _ = tx.send(r);
+                    });
             }
         }
         // Keep timers responsive without spinning a full core: work gets a
@@ -515,6 +550,14 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
     }
     fetch::fail_queue("tunnel stopped");
     READY.store(0, Ordering::SeqCst);
+}
+
+/// Called from the extension's path monitor when the system's network path
+/// changes: the engine then dials a fresh session at once instead of waiting
+/// for its eight-second silence timer.
+#[no_mangle]
+pub extern "C" fn ym_path_changed() {
+    PATH_CHANGED.store(true, Ordering::SeqCst);
 }
 
 #[no_mangle]

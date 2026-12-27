@@ -13,6 +13,7 @@ int32_t ym_wait_ready(int32_t ms);
 int32_t ym_input(const uint8_t *ptr, size_t len);
 int32_t ym_take(uint8_t *buf, size_t cap);
 void ym_stop(void);
+void ym_path_changed(void);
 const char *ym_version(void);
 const char *ym_error(void);
 const char *ym_logs(void);
