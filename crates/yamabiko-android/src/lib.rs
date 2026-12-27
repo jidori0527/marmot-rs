@@ -27,6 +27,8 @@ static S_FLOWS: AtomicU64 = AtomicU64::new(0);
 static S_SFX: AtomicU64 = AtomicU64::new(0);
 static S_SFRX: AtomicU64 = AtomicU64::new(0);
 static S_SENT: AtomicU64 = AtomicU64::new(0);
+static S_UDP_RCVBUF: AtomicU64 = AtomicU64::new(0);
+static S_UDP_SNDBUF: AtomicU64 = AtomicU64::new(0);
 static S_RECV: AtomicU64 = AtomicU64::new(0);
 static S_TX_BYTES: AtomicU64 = AtomicU64::new(0);
 static S_RX_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -130,6 +132,7 @@ fn reset_stats() {
         &S_RTT_US, &S_MIN_RTT_US, &S_LOSS_PM, &S_CWND, &S_SENT_PKTS, &S_DELIVERED,
         &S_LOST, &S_REBUILT, &S_REPAIRED, &S_REPAIRS, &S_BW, &S_CC_MODE,
         &S_DIRECTS, &S_DIRECT_TX, &S_DIRECT_RX,
+        &S_UDP_RCVBUF, &S_UDP_SNDBUF,
     ] {
         a.store(0, Ordering::Relaxed);
     }
@@ -212,7 +215,7 @@ pub fn stats_json() -> String {
         .and_then(|g| g.clone())
         .unwrap_or_default();
     format!(
-        "{{\"up\":{},\"switching\":{},\"switch_err\":\"{}\",\"session\":\"{:08x}\",\"paths\":{},\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"six_flows\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"hops\":{},\"dns\":{},\"dns_decisions\":{},\"err\":\"{}\"}}",
+        "{{\"up\":{},\"switching\":{},\"switch_err\":\"{}\",\"session\":\"{:08x}\",\"paths\":{},\"tun_in\":{},\"tun_out\":{},\"v6\":{},\"six_flows\":{},\"tcp_in\":{},\"flows\":{},\"sfx\":{},\"sfrx\":{},\"sent\":{},\"recv\":{},\"tx_bytes\":{},\"rx_bytes\":{},\"sfx_bytes\":{},\"sfrx_bytes\":{},\"raw_tx_bytes\":{},\"raw_rx_bytes\":{},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"hops\":{},\"dns\":{},\"dns_decisions\":{},\"udp_rcvbuf\":{},\"udp_sndbuf\":{},\"err\":\"{}\"}}",
         S_UP.load(Ordering::Relaxed),
         S_SWITCHING.load(Ordering::Relaxed),
         json_escape(&switch_err),
@@ -252,6 +255,8 @@ pub fn stats_json() -> String {
         hops,
         dns,
         dns_decisions,
+        S_UDP_RCVBUF.load(Ordering::Relaxed),
+        S_UDP_SNDBUF.load(Ordering::Relaxed),
         json_escape(&err)
     )
 }
@@ -1384,6 +1389,8 @@ fn run_tun(
         S_SFRX_BYTES.store(sfrx_bytes, Ordering::Relaxed);
         S_RAW_TX_BYTES.store(raw_tx_bytes, Ordering::Relaxed);
         S_RAW_RX_BYTES.store(raw_rx_bytes, Ordering::Relaxed);
+        S_UDP_RCVBUF.store(tunnel.udp_rcv_buf.max(0) as u64, Ordering::Relaxed);
+        S_UDP_SNDBUF.store(tunnel.udp_snd_buf.max(0) as u64, Ordering::Relaxed);
         let json_ms = if S_FOREGROUND.load(std::sync::atomic::Ordering::Relaxed) {
             500
         } else {

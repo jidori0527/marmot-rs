@@ -201,6 +201,9 @@ pub struct Tunnel {
     paths: Vec<PathState>,
     hops: Vec<HopStat>,
     fields: Fields,
+    /// Buffer sizes the kernel granted the primary UDP socket.
+    pub udp_rcv_buf: i32,
+    pub udp_snd_buf: i32,
 }
 
 impl Tunnel {
@@ -208,27 +211,36 @@ impl Tunnel {
     /// socket buffer holds only a few milliseconds of bursts; the tunnel
     /// otherwise drops packets in the kernel before BBR/FEC can see them.
     #[cfg(unix)]
-    fn tune_udp(sock: &UdpSocket) {
+    fn tune_udp(sock: &UdpSocket) -> (i32, i32) {
         use std::os::fd::AsRawFd;
         let size: libc::c_int = 4 * 1024 * 1024;
         let len = std::mem::size_of_val(&size) as libc::socklen_t;
+        let fd = sock.as_raw_fd();
         for opt in [libc::SO_RCVBUF, libc::SO_SNDBUF] {
             // Ignore failures: the OS may cap the request, and the tunnel
             // still works with the default size.
             unsafe {
-                libc::setsockopt(
-                    sock.as_raw_fd(),
-                    libc::SOL_SOCKET,
-                    opt,
-                    &size as *const libc::c_int as *const libc::c_void,
-                    len,
-                );
+                libc::setsockopt(fd, libc::SOL_SOCKET, opt, &size as *const libc::c_int as *const libc::c_void, len);
             }
         }
+        // Read back what the kernel granted: Linux doubles the request and
+        // caps it by net.core.rmem_max/wmem_max, so 4 MiB asked for may be
+        // much less. Stats carry the real values (upstream 313.05 does the
+        // same in its buffer report).
+        let mut got = [0i32; 2];
+        for (i, opt) in [libc::SO_RCVBUF, libc::SO_SNDBUF].iter().enumerate() {
+            let mut v: libc::c_int = 0;
+            let mut l = std::mem::size_of_val(&v) as libc::socklen_t;
+            let rc = unsafe {
+                libc::getsockopt(fd, libc::SOL_SOCKET, *opt, &mut v as *mut libc::c_int as *mut libc::c_void, &mut l)
+            };
+            if rc == 0 { got[i] = v; }
+        }
+        (got[0], got[1])
     }
 
     #[cfg(not(unix))]
-    fn tune_udp(_sock: &UdpSocket) {}
+    fn tune_udp(_sock: &UdpSocket) -> (i32, i32) { (0, 0) }
 
     /// QUIC-look handshake against a server started with `-look quic`; returns
     /// a tunnel sealed under the new session. No socket timeout is left set.
@@ -253,7 +265,7 @@ impl Tunnel {
         timeout: Duration,
         paths: usize,
     ) -> Result<Tunnel, String> {
-        Self::tune_udp(&sock);
+        let (udp_rcv_buf, udp_snd_buf) = Self::tune_udp(&sock);
         let n = paths.clamp(1, MAX_PATHS);
         let sni = { let s = sni.trim(); if s.is_empty() { "www.cloudflare.com" } else { s } };
         let tmpl = chrome_quic().map_err(|e| format!("chrome template: {e}"))?;
@@ -326,7 +338,7 @@ impl Tunnel {
                     states.push(PathState::new());
                     continue;
                 }
-                Self::tune_udp(&s);
+                let _ = Self::tune_udp(&s);
                 socks.push(None);
                 states.push(PathState::new());
                 let tx = tx.clone();
@@ -377,6 +389,8 @@ impl Tunnel {
             paths: states,
             hops: Vec::new(),
             fields,
+            udp_rcv_buf,
+            udp_snd_buf,
         })
     }
 

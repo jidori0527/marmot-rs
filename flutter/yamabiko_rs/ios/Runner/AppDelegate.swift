@@ -82,10 +82,18 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
     case "domesticInfo": domesticInfo(args["cc"] as? String ?? "cn", result)
     case "chnrouteInfo": result("{\"date\":\"embedded\",\"count\":0}")
     case "deviceProfile":
-      result(["cores": ProcessInfo.processInfo.processorCount,
-              "totalMemMb": Int(ProcessInfo.processInfo.physicalMemory / 1048576),
-              "lowRam": false, "powerSave": false, "thermal": 0])
-    case "takeCrashLog": result("")
+      let pi = ProcessInfo.processInfo
+      let st = pi.thermalState
+      let thermal = st == .critical ? 3 : (st == .serious ? 2 : (st == .fair ? 1 : 0))
+      result(["cores": pi.processorCount,
+              "totalMemMb": Int(pi.physicalMemory / 1048576),
+              "lowRam": pi.physicalMemory < UInt64(2) * 1024 * 1024 * 1024,
+              "powerSave": pi.isLowPowerModeEnabled,
+              "thermal": thermal])
+    case "takeCrashLog":
+      let crash = SharedStore.read("crash.log")
+      if !crash.isEmpty { SharedStore.write("crash.log", "") }
+      result(crash)
     case "listApps": result([])
     case "setForeground": result(nil)
     case "fetch": fetch(args, result)

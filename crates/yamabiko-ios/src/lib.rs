@@ -452,13 +452,14 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
             let dns = dns_desk.stats_json();
             let dns_decisions = dns_desk.decisions_json();
             let j = format!(
-                "{{\"up\":true,\"session\":\"{:08x}\",\"paths\":{paths},\"tun_in\":{tun_in},\"tun_out\":{tun_out},\"v6\":{v6_skipped},\"six_flows\":{},\"tcp_in\":{tcp_in},\"flows\":{},\"sfx\":{sfx},\"sfrx\":{sfrx},\"sent\":{},\"recv\":{},\"tx_bytes\":{tx_bytes},\"rx_bytes\":{rx_bytes},\"sfx_bytes\":{sfx_bytes},\"sfrx_bytes\":{sfrx_bytes},\"raw_tx_bytes\":{raw_tx_bytes},\"raw_rx_bytes\":{raw_rx_bytes},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{cc}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"hops\":{hops},\"dns\":{dns},\"dns_decisions\":{dns_decisions},\"err\":\"\"}}",
+                "{{\"up\":true,\"session\":\"{:08x}\",\"paths\":{paths},\"tun_in\":{tun_in},\"tun_out\":{tun_out},\"v6\":{v6_skipped},\"six_flows\":{},\"tcp_in\":{tcp_in},\"flows\":{},\"sfx\":{sfx},\"sfrx\":{sfrx},\"sent\":{},\"recv\":{},\"tx_bytes\":{tx_bytes},\"rx_bytes\":{rx_bytes},\"sfx_bytes\":{sfx_bytes},\"sfrx_bytes\":{sfrx_bytes},\"raw_tx_bytes\":{raw_tx_bytes},\"raw_rx_bytes\":{raw_rx_bytes},\"rtt_us\":{},\"min_rtt_us\":{},\"loss_pm\":{},\"cwnd\":{},\"sent_pkts\":{},\"delivered\":{},\"lost\":{},\"rebuilt\":{},\"repaired\":{},\"repairs\":{},\"bw\":{},\"cc\":\"{cc}\",\"direct_flows\":{},\"direct_tx\":{},\"direct_rx\":{},\"hops\":{hops},\"dns\":{dns},\"dns_decisions\":{dns_decisions},\"udp_rcvbuf\":{},\"udp_sndbuf\":{},\"err\":\"\"}}",
                 tunnel.session.id(), net.six_flows(), net.flows(),
                 tunnel.sent, tunnel.recv,
                 st.srtt.as_micros(), st.min_rtt.as_micros(), (loss * 1000.0) as u64,
                 st.cwnd, st.sent_packets, st.delivered_bytes,
                 st.lost, st.rebuilt, st.repaired, st.repairs, bw as u64,
-                net.directs(), net.direct_tx(), net.direct_rx()
+                net.directs(), net.direct_tx(), net.direct_rx(),
+                tunnel.udp_rcv_buf, tunnel.udp_snd_buf
             );
             if let Ok(mut g) = stats().lock() { *g = j; }
             if let Ok(mut g) = flows_json().lock() { *g = net.flow_json(); }

@@ -10,6 +10,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
   private var outTimer: DispatchSourceTimer?
   private var watchTimer: DispatchSourceTimer?
   private var statsTimer: DispatchSourceTimer?
+  private var statsWritten: [String: String] = [:]
   private let outQueue = DispatchQueue(label: "marmot.out")
   private let readQueue = DispatchQueue(label: "marmot.in")
   private var trace: [String] = []
@@ -167,6 +168,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     outTimer = timer
   }
 
+  /// Write an App Group snapshot only when its text changed: the stats
+  /// timer fires every second, and rewriting five identical JSON files each
+  /// time is needless wake-up and disk work (upstream keeps quiet when
+  /// nothing differs).
+  private func writeStatsFile(_ name: String, _ text: String) {
+    if statsWritten[name] == text { return }
+    statsWritten[name] = text
+    SharedStore.write(name, text)
+  }
+
   /// Write stats into the App Group every second. `sendProviderMessage` can
   /// silently fail in re-signed builds; the app's file fallback then still
   /// sees live stats instead of treating the tunnel as dead.
@@ -179,13 +190,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       let s = String(cString: ym_stats())
       let out = s.isEmpty
         ? "{\"up\":false,\"err\":\"核心尚未启动（\(self.traceSummary())）\"}" : s
-      SharedStore.write("stats.json", out)
-      SharedStore.write("flows.json", String(cString: ym_flows()))
-      SharedStore.write("decisions.json", String(cString: ym_decisions()))
-      SharedStore.write("hosts.json", String(cString: ym_hosts()))
-      SharedStore.write("apps.json", String(cString: ym_apps()))
+      self.writeStatsFile("stats.json", out)
+      self.writeStatsFile("flows.json", String(cString: ym_flows()))
+      self.writeStatsFile("decisions.json", String(cString: ym_decisions()))
+      self.writeStatsFile("hosts.json", String(cString: ym_hosts()))
+      self.writeStatsFile("apps.json", String(cString: ym_apps()))
       let core = String(cString: ym_logs())
-      if !core.isEmpty { SharedStore.write("core.log", core) }
+      if !core.isEmpty { self.writeStatsFile("core.log", core) }
     }
     timer.resume()
     statsTimer = timer
@@ -201,6 +212,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
       self.reading = false
       let why = String(cString: ym_error())
       self.note("core ended: \(why)")
+      SharedStore.write("crash.log", "core ended: \(why.isEmpty ? "未知原因" : why)\n\(Date())")
       self.upload("iOS core ended: \(why)")
       self.cancelTunnelWithError(NSError(domain: "marmot", code: 4,
         userInfo: [NSLocalizedDescriptionKey: why.isEmpty ? "隧道核心已停止" : why]))
@@ -215,6 +227,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     // 16 appUpdate: normal lifecycle, not a tunnel failure.
     if reason.rawValue != 1 && reason.rawValue != 8 && reason.rawValue != 11 &&
         reason.rawValue != 12 && reason.rawValue != 15 && reason.rawValue != 16 {
+      SharedStore.write("crash.log", "stopped reason=\(reason.rawValue)\n\(Date())")
       upload("iOS tunnel stopped reason=\(reason.rawValue)")
     }
     reading = false
