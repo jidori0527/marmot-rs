@@ -193,6 +193,10 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
       "rules": prepareRules(args["rules"] as? String ?? ""),
       "lanes": encodeLanes(lanesText),
       "paths": args["paths"] as? Int ?? 1,
+      "mtu": args["mtu"] as? Int ?? 1380,
+      "fec": args["fec"] as? Bool ?? true,
+      "look": (args["look"] as? String ?? "quic").isEmpty ? "quic" : (args["look"] as? String ?? "quic"),
+      "transport": (args["transport"] as? String ?? "udp").isEmpty ? "udp" : (args["transport"] as? String ?? "udp"),
       "autoReport": args["autoReport"] as? Bool ?? true,
       "domestic": split == "global" ? "" : (args["domestic"] as? String ?? "cn"),
     ]
@@ -403,16 +407,31 @@ final class YamabikoBridge: NSObject, FlutterPlugin {
       result("{\"ok\":false,\"error\":\"bad fetch request\"}")
       return
     }
-    DispatchQueue.global(qos: .utility).async {
-      let out: String = addr.withCString { az in
-        request.withCString { rz in
-          tlsHost.withCString { tz in
-            String(cString: ym_fetch(az, rz, Int32(clamping: maxBytes),
-                                     Int32(clamping: timeoutMs), tz))
-          }
+    // The Rust core runs inside the tunnel extension, so calling its fetch
+    // entry point from the app process always answers "tunnel not running".
+    // Forward the job over the provider message channel and let the extension
+    // run it against its own live session.
+    guard let session = manager?.connection as? NETunnelProviderSession,
+          session.status == .connected else {
+      result("{\"ok\":false,\"error\":\"隧道未连接（\(statusText)）\"}")
+      return
+    }
+    let payload: [String: Any] = ["cmd": "fetch", "addr": addr, "request": request,
+                                  "maxBytes": maxBytes, "timeoutMs": timeoutMs,
+                                  "tlsHost": tlsHost]
+    guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
+      result("{\"ok\":false,\"error\":\"bad fetch request\"}")
+      return
+    }
+    do {
+      try session.sendProviderMessage(body) { [weak self] data in
+        let text = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        DispatchQueue.main.async {
+          result(text.isEmpty ? "{\"ok\":false,\"error\":\"扩展未返回测速结果（\(self?.statusText ?? "")）\"}" : text)
         }
       }
-      DispatchQueue.main.async { result(out) }
+    } catch {
+      result("{\"ok\":false,\"error\":\"fetch: \(error.localizedDescription)\"}")
     }
   }
 

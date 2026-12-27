@@ -41,13 +41,17 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     let domestic = (conf[Shared.domesticKey] as? String) ?? "cn"
     let lanes = (conf[Shared.lanesKey] as? String) ?? ""
     let paths = (conf["paths"] as? Int) ?? 1
+    let mtu = min(max((conf["mtu"] as? Int) ?? 1400, 576), 1500)
+    let fec = (conf["fec"] as? Bool) ?? true
+    let look = (conf["look"] as? String) ?? "quic"
+    let transport = (conf["transport"] as? String) ?? "udp"
     self.autoReport = conf["autoReport"] as? Bool ?? true
     self.note("cfg psk=\(password.hasPrefix("psk:")) server=\(server) paths=\(paths) lanes=\(lanes.isEmpty ? 0 : lanes.components(separatedBy: "\n").filter { !$0.isEmpty }.count) rules=\(rules.count)")
     // Install the tunnel settings first, then start the blocking core on a
     // background queue. This matches the working Packet Tunnel lifecycle:
     // setTunnelNetworkSettings() is called directly in startTunnel and the
     // engine is started from its completion handler.
-    self.applySettings(server: server) { [weak self] error in
+    self.applySettings(server: server, mtu: mtu) { [weak self] error in
       guard let self else { return }
       if let error {
         self.note("applySettings failed: \(error.localizedDescription)")
@@ -62,8 +66,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         r.start()
         self.relay = r
         let fallback = r.localPort > 0 ? "127.0.0.1:\(r.localPort)" : ""
-        self.note("relay local=\(r.localPort), starting core")
-        if ym_start_ex(server, password, sni, rules, Int32(paths), domestic, lanes, fallback) != 0 {
+        self.note("relay local=\(r.localPort), mtu=\(mtu) fec=\(fec) look=\(look) transport=\(transport), starting core")
+        if ym_start_cfg(server, password, sni, rules, Int32(paths), domestic, lanes, fallback, Int32(mtu), fec ? 1 : 0, look, transport) != 0 {
           let why = String(cString: ym_error())
           self.note("start core failed: \(why)")
           self.upload("iOS tunnel start core failed: \(why)")
@@ -94,7 +98,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     }
   }
 
-  private func applySettings(server: String, done: @escaping (Error?) -> Void) {
+  private func applySettings(server: String, mtu: Int, done: @escaping (Error?) -> Void) {
     note("applying tunnel settings")
     let host = server.split(separator: ":").first.map(String.init) ?? server
     let parts = host.split(separator: ".")
@@ -114,7 +118,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     let dns = NEDNSSettings(servers: ["1.1.1.1"])
     dns.matchDomains = [""]
     settings.dnsSettings = dns
-    settings.mtu = NSNumber(value: 1400)
+    settings.mtu = NSNumber(value: mtu)
     // The working app calls this directly inside startTunnel, not via a
     // dispatched main-queue block.
     self.setTunnelNetworkSettings(settings) { error in
@@ -224,6 +228,32 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
   override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
     guard let text = String(data: messageData, encoding: .utf8) else { completionHandler?(nil); return }
+    // The app's speed test runs in this process (the live core is ours): the
+    // JSON request asks us to fetch through the tunnel and hand back the result.
+    if text.hasPrefix("{"), let obj = (try? JSONSerialization.jsonObject(with: messageData)) as? [String: Any],
+       (obj["cmd"] as? String) == "fetch" {
+      let addr = obj["addr"] as? String ?? ""
+      let req = obj["request"] as? String ?? ""
+      let maxBytes = obj["maxBytes"] as? Int ?? (1 << 20)
+      let timeoutMs = obj["timeoutMs"] as? Int ?? 30000
+      let tlsHost = obj["tlsHost"] as? String ?? ""
+      if addr.isEmpty || req.isEmpty {
+        completionHandler?(Data("{\"ok\":false,\"error\":\"bad fetch request\"}".utf8))
+        return
+      }
+      DispatchQueue.global(qos: .utility).async { [weak self] in
+        let out: String = addr.withCString { az in
+          req.withCString { rz in
+            tlsHost.withCString { tz in
+              String(cString: ym_fetch(az, rz, Int32(clamping: maxBytes), Int32(clamping: timeoutMs), tz))
+            }
+          }
+        }
+        self?.note("fetch \(addr) -> \(out.prefix(120))")
+        completionHandler?(Data(out.utf8))
+      }
+      return
+    }
     if text.hasPrefix("setAutoReport:") {
       self.autoReport = text.hasSuffix("1")
       completionHandler?(Data("ok".utf8))

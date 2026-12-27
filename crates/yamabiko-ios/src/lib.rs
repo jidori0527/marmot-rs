@@ -179,34 +179,54 @@ fn collect_rules(rules_text: &str) -> String {
     all
 }
 
-fn new_net() -> NetStack {
+fn new_net(mtu: usize) -> NetStack {
     // Matches the address given to NetworkExtension: fd09::2/64. The stack
     // handles IPv6 TCP and carries UDP/ICMPv6/extension headers as raw IP.
-    NetStack::with_limits([10, 9, 0, 2], Some([0xfd, 0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]), 128 * 1024, 32)
+    NetStack::with_tuning([10, 9, 0, 2], Some([0xfd, 0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]), 128 * 1024, 32, mtu)
 }
 
 fn run_engine(server: String, password: String, sni: String, rules_text: String,
-              paths: usize, domestic: String, lanes_text: String, fallback: String) {
+              paths: usize, domestic: String, lanes_text: String, fallback: String,
+              mtu: usize, fec: bool, look: String, transport: String) {
     let psk = psk_for(password.as_bytes());
-    let sock = match bind_udp_for(&server) {
-        Ok(s) => s,
-        Err(e) => { set_err(format!("bind: {e}")); return; }
+    let look = look.trim().to_ascii_lowercase();
+    let transport = transport.trim().to_ascii_lowercase();
+    // The app's node editor offers transport udp / tcp and look quic / tls.
+    // tcp or look tls goes straight to the server's TLS relay; anything else
+    // tries UDP first and keeps the relay as fallback, as yamabiko does.
+    let force_tls = transport == "tcp" || look == "tls";
+    let udp_handshake = |psk: [u8; 32]| -> Result<Tunnel, String> {
+        let sock = bind_udp_for(&server).map_err(|e| format!("bind: {e}"))?;
+        sock.connect(&server).map_err(|e| format!("connect: {e}"))?;
+        // Main path + fallback must fit inside Swift's 20 s wait. Extra paths no
+        // longer extend this handshake: tunnel.rs attaches them in the background.
+        Tunnel::connect_look_paths(sock, psk, &sni, Duration::from_secs(11), paths.max(1)).map_err(|e| format!("handshake: {e}"))
     };
-    if let Err(e) = sock.connect(&server) { set_err(format!("connect: {e}")); return; }
-    // Main path + fallback must fit inside Swift's 20 s wait. Extra paths no
-    // longer extend this handshake: tunnel.rs attaches them in the background.
-    let mut tunnel = match Tunnel::connect_look_paths(sock, psk, &sni, Duration::from_secs(11), paths.max(1)) {
-        Ok(t) => t,
-        Err(e) => {
-            if !fallback.is_empty() {
-                log(&format!("handshake: UDP no answer, trying TLS fallback {fallback}"));
-                let fs = match UdpSocket::bind("127.0.0.1:0") { Ok(s) => s, Err(fe) => { set_err(format!("fallback bind: {fe}")); return; } };
-                if let Err(fe) = fs.connect(&fallback) { set_err(format!("fallback connect: {fe}")); return; }
-                match Tunnel::connect_look_paths(fs, psk, &sni, Duration::from_secs(6), paths.max(1)) {
-                    Ok(t) => { log("handshake: TLS fallback succeeded"); t }
-                    Err(fe) => { set_err(format!("handshake: {e}; TLS fallback: {fe}")); return; }
-                }
-            } else { set_err(format!("handshake: {e}")); return; }
+    let relay_handshake = |psk: [u8; 32]| -> Result<Tunnel, String> {
+        if fallback.is_empty() { return Err("TLS transport selected but the node relay is unavailable".to_string()); }
+        let fs = UdpSocket::bind("127.0.0.1:0").map_err(|fe| format!("fallback bind: {fe}"))?;
+        fs.connect(&fallback).map_err(|fe| format!("fallback connect: {fe}"))?;
+        Tunnel::connect_look_paths(fs, psk, &sni, Duration::from_secs(6), paths.max(1))
+            .map_err(|fe| format!("TLS relay: {fe}"))
+    };
+    let mut tunnel = if force_tls {
+        log(&format!("handshake: transport={transport} look={look}, using TLS relay {fallback}"));
+        match relay_handshake(psk) {
+            Ok(t) => { log("handshake: TLS transport succeeded"); t }
+            Err(e) => { set_err(e); return; }
+        }
+    } else {
+        match udp_handshake(psk) {
+            Ok(t) => t,
+            Err(e) => {
+                if transport != "udp" && !fallback.is_empty() {
+                    log(&format!("handshake: UDP no answer, trying TLS fallback {fallback}"));
+                    match relay_handshake(psk) {
+                        Ok(t) => { log("handshake: TLS fallback succeeded"); t }
+                        Err(fe) => { set_err(format!("{e}; TLS fallback: {fe}")); return; }
+                    }
+                } else { set_err(e); return; }
+            }
         }
     };
     log(&format!("tunnel up: session {:08x} paths {}", tunnel.session.id(), tunnel.path_count()));
@@ -241,7 +261,7 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
 
     let all_rules = collect_rules(&rules_text);
     let rule_count = all_rules.lines().count();
-    let mut net = new_net();
+    let mut net = new_net(mtu);
     net.set_route(RouteCfg { rule_mode: true, domestic: route_domestic(&domestic) });
     let rules = RuleSet::parse_with_lanes(&all_rules, &lane_map);
     net.set_rules(rules.clone());
@@ -255,7 +275,7 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
         max_packet: 1200,
         stream_window: 16 << 20,
         conn_window: 64 << 20,
-        tail_repair: true,
+        tail_repair: fec,
         keepalive: Some(Duration::from_secs(5)),
         ..StreamConfig::default()
     });
@@ -460,7 +480,7 @@ fn run_engine(server: String, password: String, sni: String, rules_text: String,
                         // with nothing on it. Past that a late re-handshake
                         // cannot resume the old streams; start new ones and
                         // fresh stack state so new connections work again.
-                        net = new_net();
+                        net = new_net(mtu);
                         net.set_route(RouteCfg { rule_mode: true, domestic: route_domestic(&domestic) });
                         net.set_rules(rules_base.clone());
                         net.set_lanes(1 + lane_tunnels.len());
@@ -507,6 +527,15 @@ pub extern "C" fn ym_start(server: *const c_char, password: *const c_char, sni: 
 pub extern "C" fn ym_start_ex(server: *const c_char, password: *const c_char, sni: *const c_char,
                               rules: *const c_char, paths: i32, domestic: *const c_char,
                               lanes: *const c_char, fallback: *const c_char) -> i32 {
+    ym_start_cfg(server, password, sni, rules, paths, domestic, lanes, fallback, 1400, 1,
+                 b"quic".as_ptr() as *const c_char, b"udp".as_ptr() as *const c_char)
+}
+
+#[no_mangle]
+pub extern "C" fn ym_start_cfg(server: *const c_char, password: *const c_char, sni: *const c_char,
+                              rules: *const c_char, paths: i32, domestic: *const c_char,
+                              lanes: *const c_char, fallback: *const c_char,
+                              mtu: i32, fec: i32, look: *const c_char, transport: *const c_char) -> i32 {
     // One engine at a time: stop the old one and wait for it to leave its
     // queues and globals before the new one clears the stop flag.
     STOP.store(true, Ordering::SeqCst);
@@ -524,12 +553,15 @@ pub extern "C" fn ym_start_ex(server: *const c_char, password: *const c_char, sn
     if let Ok(mut q) = out_q().lock() { q.clear(); }
     let server = cstr(server); let password = cstr(password); let sni = cstr(sni); let rules_text = cstr(rules);
     let domestic = cstr(domestic); let lanes = cstr(lanes); let fallback = cstr(fallback);
+    let mtu = (mtu.clamp(576, 1500)) as usize;
+    let fec = fec != 0;
+    let look = cstr(look); let transport = cstr(transport);
     if server.is_empty() || password.is_empty() {
         set_err("server and password are required".into());
         return -1;
     }
     let paths = paths.max(1) as usize;
-    let h = thread::spawn(move || run_engine(server, password, sni, rules_text, paths, domestic, lanes, fallback));
+    let h = thread::spawn(move || run_engine(server, password, sni, rules_text, paths, domestic, lanes, fallback, mtu, fec, look, transport));
     if let Ok(mut g) = slot.lock() { *g = Some(h); }
     0
 }
@@ -726,7 +758,7 @@ pub extern "C" fn ym_running() -> i32 {
 pub extern "C" fn ym_stop() { STOP.store(true, Ordering::SeqCst); }
 
 #[no_mangle]
-pub extern "C" fn ym_version() -> *const c_char { b"0.20.14-ios\0".as_ptr() as *const c_char }
+pub extern "C" fn ym_version() -> *const c_char { b"0.20.15-ios\0".as_ptr() as *const c_char }
 
 #[no_mangle]
 pub extern "C" fn ym_error() -> *const c_char {

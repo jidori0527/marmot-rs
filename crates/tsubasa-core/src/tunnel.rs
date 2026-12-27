@@ -603,8 +603,25 @@ impl Tunnel {
             .collect()
     }
 
+    /// Mark every path with receipts newer than its last report as owed, the
+    /// way tsubasa's `ReportNow` does when the stream layer sends an
+    /// acknowledgement: the peer hears of its packets on all paths at once,
+    /// not only on the one this send happens to take. Reports ride the next
+    /// datagram each path carries (or a fields-only datagram via `idle_tick`).
+    pub fn report_now(&mut self) {
+        if self.fields.every_us == 0 {
+            return;
+        }
+        for p in &mut self.paths {
+            if p.high_at.is_some() && p.last_report.map_or(true, |t| p.high_at.unwrap() > t) {
+                p.recv_owed = true;
+            }
+        }
+    }
+
     /// Seal one STREAM-channel packet (`build_stream`, type 0x0f) and send it.
     pub fn send_stream(&mut self, token: u32, pkt: &[u8]) -> io::Result<()> {
+        self.report_now();
         let path = self.next_path();
         let f = frame::build_stream(token, pkt, 0)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{e:?}")))?;

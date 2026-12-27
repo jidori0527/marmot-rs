@@ -63,6 +63,34 @@ static S_FOREGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// True while a hot switch is handshaking; the old tunnel keeps carrying
 /// traffic, and the app waits on `switching` instead of trusting `up`.
 static S_SWITCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A wakeup descriptor for the poll loop: a fetch request or a hot-switch
+/// result arrives from another thread while the loop sleeps (up to one second
+/// when idle). Writing one byte's worth of eventfd value makes poll return at
+/// once instead of waiting for the next timeout.
+static WAKE_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+fn wake_init() {
+    if WAKE_FD.load(Ordering::Relaxed) >= 0 { return; }
+    let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    if fd >= 0 { WAKE_FD.store(fd, Ordering::Relaxed); }
+}
+
+fn wake() {
+    let fd = WAKE_FD.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let one: u64 = 1;
+        unsafe { libc::write(fd, &one as *const u64 as *const libc::c_void, 8); }
+    }
+}
+
+fn wake_drain() {
+    let fd = WAKE_FD.load(Ordering::Relaxed);
+    if fd >= 0 {
+        let mut buf = 0u64;
+        unsafe { libc::read(fd, &mut buf as *mut u64 as *mut libc::c_void, 8); }
+    }
+}
 static S_SWITCH_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// Pending hot-switch request written by JNI and picked up by the tunnel loop.
 static HOT: std::sync::Mutex<Option<HotCfg>> = std::sync::Mutex::new(None);
@@ -737,6 +765,7 @@ fn run_tun(
     }
     S_SESSION.store(tunnel.session.id(), Ordering::Relaxed);
     S_UP.store(true, Ordering::Relaxed);
+    wake_init();
     log(&format!(
         "tunnel up: session {:08x} caps {:x} paths {}",
         tunnel.session.id(),
@@ -942,6 +971,7 @@ fn run_tun(
                             Ok(HotUp { primary, lanes })
                         });
                         let _ = tx.send(HotDone { cfg: work, result });
+                        wake();
                     });
             }
         }
@@ -1090,7 +1120,15 @@ fn run_tun(
                 revents: 0,
             });
         }
+        let wfd = WAKE_FD.load(Ordering::Relaxed);
+        let wake_idx = if wfd >= 0 {
+            fds.push(libc::pollfd { fd: wfd, events: libc::POLLIN, revents: 0 });
+            Some(fds.len() - 1)
+        } else { None };
         let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, wait_ms) };
+        if let Some(i) = wake_idx {
+            if fds[i].revents & libc::POLLIN != 0 { wake_drain(); }
+        }
         if rc < 0 {
             if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
                 continue;
@@ -1866,6 +1904,7 @@ mod jni_api {
             if tls_host.is_empty() { None } else { Some(tls_host) },
         ));
         fetch::submit(job.clone());
+        wake();
         let json = job.wait(to + 4_000);
         to_jstring(&mut env, &json)
     }

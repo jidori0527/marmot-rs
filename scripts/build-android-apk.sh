@@ -31,6 +31,9 @@ build armv7-linux-androideabi armv7a-linux-androideabi armeabi-v7a
 build x86_64-linux-android x86_64-linux-android x86_64
 
 sed -i "s/^flutter.versionName=.*/flutter.versionName=$VER/" "$FLUTTER_DIR/android/local.properties"
+# The app shows and compares its own version from this constant; a release
+# built with --build-name alone would leave the "update available" banner stuck.
+sed -i "s/^const String kAppVersionAndroid = .*/const String kAppVersionAndroid = \"$VER\";/" "$FLUTTER_DIR/lib/theme.dart"
 sed -i "s/^flutter.versionCode=.*/flutter.versionCode=$CODE/" "$FLUTTER_DIR/android/local.properties"
 
 ( cd "$FLUTTER_DIR" && flutter build apk --release --build-name="$VER" --build-number="$CODE" )
