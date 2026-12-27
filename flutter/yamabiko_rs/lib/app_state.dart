@@ -45,6 +45,9 @@ class NodeConfig {
   bool fec;
   String look; // 握手伪装: '' 关 | 'quic' | 'tls'
   int mtu; // TUN MTU, default 1380
+  /// Query parameters this build does not know (e.g. `also`, `hello`):
+  /// kept so editing and re-sharing a node's link does not drop them.
+  Map<String, String> extra;
 
   NodeConfig({
     required this.id,
@@ -61,6 +64,7 @@ class NodeConfig {
     this.fec = true,
     this.look = '',
     this.mtu = 1380,
+    this.extra = const {},
   });
 
   static const int defaultServerPort = 15300;
@@ -173,6 +177,7 @@ class NodeConfig {
     'fec': fec,
     'look': look,
     'mtu': mtu,
+    'extra': extra,
   };
 
   static NodeConfig? fromJson(Object? raw) {
@@ -197,6 +202,7 @@ class NodeConfig {
       fec: (raw['fec'] as bool?) ?? true,
       look: (rawLook == 'quic' || rawLook == 'tls') ? rawLook : '',
       mtu: ((raw['mtu'] as num?)?.toInt() ?? 1380).clamp(576, 1500),
+      extra: ((raw['extra'] as Map?) ?? const {}).map((k, v) => MapEntry('$k', '$v')),
     );
   }
 
@@ -217,6 +223,7 @@ class NodeConfig {
     if (sni.isNotEmpty && sni != 'www.cloudflare.com') q['sni'] = sni;
     if (tunAddr.isNotEmpty) q['tun'] = tunAddr;
     if (mtu != 1380) q['mtu'] = '$mtu';
+    q.addAll(extra);
     return Uri(
       scheme: 'tsubasa',
       userInfo: Uri.encodeComponent(password),
@@ -272,6 +279,11 @@ class NodeConfig {
       fec: (q['fec'] ?? 'true').toLowerCase() != 'false',
       look: look,
       mtu: (int.tryParse(q['mtu'] ?? '') ?? 1380).clamp(576, 1500),
+      extra: {
+        for (final e in q.entries)
+          if (!const {'look', 'obfs', 'paths', 'transport', 'hop', 'fec', 'sni', 'tun', 'tunAddr', 'mtu'}.contains(e.key))
+            e.key: e.value,
+      },
     );
   }
 }
