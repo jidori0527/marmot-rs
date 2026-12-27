@@ -779,6 +779,12 @@ impl Conn {
         self.streams.get(&id).map(|s| s.borrow().fin_recv).unwrap_or(false)
     }
 
+    /// Live streams in this connection: 0 once everything has finished and
+    /// been reaped, so a drained lane can be retired.
+    pub fn open_streams(&self) -> usize {
+        self.streams.len()
+    }
+
     pub fn is_closed(&self) -> bool {
         self.closed
     }

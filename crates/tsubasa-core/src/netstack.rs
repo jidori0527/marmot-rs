@@ -304,6 +304,11 @@ impl NetStack {
         self.lanes = n.max(1);
     }
 
+    /// Whether any live TCP flow is still bound to this lane.
+    pub fn lane_live(&self, lane: u8) -> bool {
+        self.flows.iter().any(|f| f.lane == lane)
+    }
+
     /// Move every flow bound to one lane onto another. Used when the old
     /// default tunnel is kept as a draining lane after a hot switch: its TCP
     /// streams stay on the old Conn while new flows use lane 0.

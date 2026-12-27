@@ -668,22 +668,42 @@ impl Tunnel {
             && self.last_heard.elapsed() > Duration::from_secs(8)
     }
 
+    /// Peer address the primary path is connected to.
+    pub fn peer_addr(&self) -> Option<std::net::SocketAddr> {
+        self.socks.iter().flatten().next().and_then(|s| s.peer_addr().ok())
+    }
+
+    /// The PSK this tunnel was made with.
+    pub fn psk(&self) -> [u8; 32] {
+        self.psk
+    }
+
+    /// The look's SNI this tunnel was made with.
+    pub fn sni(&self) -> String {
+        self.sni.clone()
+    }
+
+    /// Open a fresh session to `peer` without touching `self`: a background
+    /// thread can build it while the old session still carries flows.
+    pub fn connect_look_peer(
+        peer: std::net::SocketAddr,
+        psk: [u8; 32],
+        sni: &str,
+        timeout: Duration,
+        paths: usize,
+    ) -> Result<Tunnel, String> {
+        let bind = if peer.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+        let sock = UdpSocket::bind(bind).map_err(|e| format!("reconnect bind: {e}"))?;
+        sock.connect(peer).map_err(|e| format!("reconnect connect: {e}"))?;
+        Self::connect_look_paths(sock, psk, sni, timeout, paths)
+    }
+
     /// Make a fresh session to the same server, keeping the stream layer's
     /// token: the server's stream connection belongs to the token, not the
     /// session, so flows survive a re-handshake (`streams.go` in tsubasa).
     pub fn reconnect(&mut self, timeout: Duration) -> Result<(), String> {
-        let peer = self
-            .socks
-            .iter()
-            .flatten()
-            .next()
-            .and_then(|s| s.peer_addr().ok())
-            .ok_or_else(|| "reconnect: no peer".to_string())?;
-        let bind = if peer.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
-        let sock = UdpSocket::bind(bind).map_err(|e| format!("reconnect bind: {e}"))?;
-        sock.connect(peer).map_err(|e| format!("reconnect connect: {e}"))?;
-        let paths = self.path_count();
-        let fresh = Self::connect_look_paths(sock, self.psk, &self.sni, timeout, paths)?;
+        let peer = self.peer_addr().ok_or_else(|| "reconnect: no peer".to_string())?;
+        let fresh = Self::connect_look_peer(peer, self.psk, &self.sni, timeout, self.path_count())?;
         *self = fresh;
         Ok(())
     }

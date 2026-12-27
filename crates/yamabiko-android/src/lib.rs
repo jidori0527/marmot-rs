@@ -890,6 +890,7 @@ fn run_tun(
     let mut tun_pending: VecDeque<Vec<u8>> = VecDeque::new();
     let mut lanes_now = lanes_text.to_string();
     let mut hot_rx: Option<std::sync::mpsc::Receiver<HotDone>> = None;
+    let mut reconnect_rx: Option<std::sync::mpsc::Receiver<Result<Tunnel, String>>> = None;
 
     let mut buf = [0u8; 4096];
     // Drain the adapter in batches. One read per poll round was the old
@@ -1098,6 +1099,45 @@ fn run_tun(
                     hot_rx = None;
                     S_SWITCHING.store(false, Ordering::Relaxed);
                 }
+            }
+        }
+        // Retire drained lanes: after a hot switch the old default tunnel (and
+        // any lane replaced by the new config) stays as a draining lane until
+        // its TCP flows end. Once it has no streams, no flows and has been
+        // quiet for a while, take it out of the arrays. When it is not the last
+        // slot the last lane is moved into its place (flows and lane_map entries
+        // follow), so the arrays do not keep growing with every switch.
+        {
+            let mut i = 1usize;
+            while i < conns.len() {
+                let in_map = lane_map.values().any(|&v| v as usize == i);
+                if !in_map
+                    && conns[i].open_streams() == 0
+                    && !net.lane_live(i as u8)
+                    && lane_tunnels[i - 1].quiet_for() >= Duration::from_secs(15)
+                {
+                    let last = conns.len() - 1;
+                    if i != last {
+                        let moved = lane_map
+                            .iter()
+                            .find(|(_, v)| **v as usize == last)
+                            .map(|(k, _)| k.clone());
+                        net.remap_lane(last as u8, i as u8);
+                        conns.swap(i, last);
+                        lane_tunnels.swap(i - 1, last - 1);
+                        tokens.swap(i, last);
+                        if let Some(k) = moved {
+                            lane_map.insert(k, i as u8);
+                        }
+                    }
+                    conns.pop();
+                    lane_tunnels.pop();
+                    tokens.pop();
+                    net.set_lanes(conns.len().max(1));
+                    log(&format!("retired lane reaped; lanes now {}", conns.len() - 1));
+                    continue;
+                }
+                i += 1;
             }
         }
         if let Ok(mut g) = S_OWNERS_UPDATE.lock() {
@@ -1461,14 +1501,48 @@ fn run_tun(
         for t in lane_tunnels.iter_mut() {
             t.idle_tick(Duration::from_millis(0));
         }
-        if tunnel.needs_reconnect() {
-            let quiet = tunnel.quiet_for();
-            match tunnel.reconnect(Duration::from_secs(6)) {
-                Ok(()) => {
-                    log(&format!("session reconnected after {}s of silence", quiet.as_secs()));
+        if reconnect_rx.is_some() {
+            let res = reconnect_rx.as_ref().unwrap().try_recv();
+            match res {
+                Ok(Ok(fresh)) => {
+                    reconnect_rx = None;
+                    let quiet = tunnel.quiet_for();
+                    let sid = fresh.session.id();
+                    tunnel = fresh;
+                    log(&format!(
+                        "session reconnected in background after {}s of silence (session {:08x})",
+                        quiet.as_secs(), sid
+                    ));
                     for c in conns.iter_mut() { c.ping(); }
+                    S_SESSION.store(sid, Ordering::Relaxed);
                 }
-                Err(e) => log(&format!("reconnect: {e}")),
+                Ok(Err(e)) => {
+                    reconnect_rx = None;
+                    log(&format!("reconnect: {e}"));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => reconnect_rx = None,
+            }
+        }
+        if tunnel.needs_reconnect() && reconnect_rx.is_none() {
+            if let Some(peer) = tunnel.peer_addr() {
+                let psk = tunnel.psk();
+                let sni = tunnel.sni();
+                let paths = tunnel.path_count().max(1);
+                let quiet = tunnel.quiet_for();
+                let (tx, rx) = std::sync::mpsc::channel();
+                reconnect_rx = Some(rx);
+                log(&format!(
+                    "session silent for {}s; dialing a fresh one in the background",
+                    quiet.as_secs()
+                ));
+                let _ = std::thread::Builder::new()
+                    .name("tsubasa-reconnect".into())
+                    .spawn(move || {
+                        let r = Tunnel::connect_look_peer(peer, psk, &sni, Duration::from_secs(6), paths);
+                        let _ = tx.send(r);
+                        wake();
+                    });
             }
         }
         tunnel.idle_tick(Duration::from_millis(0));
