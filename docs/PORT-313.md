@@ -71,7 +71,9 @@ This crate currently speaks the 310.34 forms (CAP_PQ|CAP_STREAM|CAP_DATAGRAM); i
 8. ✅ CAP_WAITS (18) announced (no idle timeout set = keeps its end), ✅ CAP_PROBED (21): per-path
    came [u64;2] bitmap (come/shift on gaps), coded set by Frame::Probe, report field +16 bytes
    (FIELD_CAME_LEN); CAPABILITIES = 0x2258199
-9. TODO: PROBE round 0 (5.4), brief send side, CAP_DATAGRAM_PACKET(19)/CAP_ANY_CUT(20)/CAP_ELSEWHERE(22)/
+9. ✅ CAP_ELSEWHERE (22): field 6 `spare` parsed from the hybrid answer into Session.spare
+   (crypto::field_spare), CAPABILITIES |= CAP_ELSEWHERE (0x2658199)
+10. TODO: PROBE round 0 (5.4), brief send side, CAP_DATAGRAM_PACKET(19)/CAP_ANY_CUT(20)/
    CAP_NAMED(23)/CAP_THIRDS(24)/CAP_RUNS(26)/CAP_OUTSIDERS(27)/CAP_BACK(12), CAP_ALONG (17),
    1-RTT pieces (0+24), lossy-link self test of 312
 6. then: pieces (0/24), cap 17/19/21/25, cap 12/16 ...

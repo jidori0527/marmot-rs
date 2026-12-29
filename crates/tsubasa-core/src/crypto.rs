@@ -60,7 +60,8 @@ pub const CAP_OUTSIDERS: u64 = 1 << 27;
 /// What the Go build announces.  A peer that announces CAP_PQ must run the
 /// ML-KEM exchange next; this crate can leave it out (`Initiator::announce`).
 pub const CAPABILITIES: u64 =
-        CAP_PQ | CAP_STREAM | CAP_DATAGRAM | CAP_310 | CAP_312 | CAP_TWO_KEYS | CAP_WAITS | CAP_PROBED | CAP_BRIEF;
+        CAP_PQ | CAP_STREAM | CAP_DATAGRAM | CAP_310 | CAP_312 | CAP_TWO_KEYS | CAP_WAITS | CAP_PROBED
+            | CAP_ELSEWHERE | CAP_BRIEF;
 
 /// The header of a data packet: session id and counter (PROTOCOL.md 4).
 pub const HEADER_SIZE: usize = 12;
@@ -83,6 +84,7 @@ pub fn nearest(next: u64, low: u64) -> u64 {
 
 const FIELD_VERSIONS: u8 = 1;
 const FIELD_CAPS: u8 = 2;
+const FIELD_SPARE: u8 = 6;
 
 /// A session numbers at most this many paths (PROTOCOL.md 4.1).
 pub const MAX_PATHS: usize = 16;
@@ -253,6 +255,26 @@ pub(crate) fn parse_fields(mut b: &[u8]) -> Result<(Vec<u8>, u64), Error> {
     Ok((versions, caps))
 }
 
+/// The ports in the `spare` field (6) of a handshake's fields.
+pub(crate) fn field_spare(b: &[u8]) -> Vec<u16> {
+    let mut out = Vec::new();
+    let mut b = b;
+    while b.len() >= 2 && b[0] != 0 {
+        let t = b[0];
+        let l = b[1] as usize;
+        if 2 + l > b.len() {
+            break;
+        }
+        if t == FIELD_SPARE {
+            for c in b[2..2 + l].chunks_exact(2) {
+                out.push(u16::from_be_bytes([c[0], c[1]]));
+            }
+        }
+        b = &b[2 + l..];
+    }
+    out
+}
+
 /// The 8-byte counter of a data packet: phase | path | number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Packet {
@@ -382,6 +404,8 @@ pub struct Session {
     /// What `upgrade` derives the second phase from; kept only on a session
     /// whose two ends both announced CAP_PQ.
     chain: std::cell::RefCell<Option<[u8; PSK_SIZE]>>,
+    /// The ports the responder has to spare (CapElsewhere, field 6).
+    spare: std::cell::RefCell<Vec<u16>>,
 }
 
 impl Session {
@@ -432,6 +456,7 @@ impl Session {
             windows: std::cell::RefCell::new(windows),
             upgraded: std::cell::Cell::new(false),
             chain: std::cell::RefCell::new(chain),
+            spare: std::cell::RefCell::new(Vec::new()),
         })
     }
 
@@ -455,6 +480,15 @@ impl Session {
     }
     pub fn is_upgraded(&self) -> bool {
         self.upgraded.get()
+    }
+
+    /// The ports the responder has to spare (CapElsewhere): a hello to one of
+    /// them reaches it as the port this one does (PROTOCOL.md 8.8).
+    pub fn spare(&self) -> Vec<u16> {
+        self.spare.borrow().clone()
+    }
+    pub(crate) fn set_spare(&self, ports: &[u16]) {
+        *self.spare.borrow_mut() = ports.to_vec();
     }
 
     /// Give the session its second set of keys, derived from the first

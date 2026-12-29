@@ -182,6 +182,12 @@ impl HybridInitiator {
             self.caps | CAP_PQ,
             peer_caps | CAP_PQ,
         )?;
+        if peer_caps & crate::crypto::CAP_ELSEWHERE != 0 {
+            let spare = crate::crypto::field_spare(&pt[12..]);
+            if !spare.is_empty() {
+                session.set_spare(&spare);
+            }
+        }
         let mut transcript = HYBRID_LABEL.to_vec();
         transcript.extend_from_slice(&self.ek);
         transcript.extend_from_slice(&r.kem_cipher);
