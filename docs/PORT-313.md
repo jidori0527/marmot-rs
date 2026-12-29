@@ -31,7 +31,7 @@ This crate currently speaks the 310.34 forms (CAP_PQ|CAP_STREAM|CAP_DATAGRAM); i
 
 1. **Short data header** — `sid | b0 | ctr low 24 bits | GCM`, AD = first 8 bytes, counter = b0<<56 | nearest(next, low24).
    Done in crypto.rs (`seal_phase`, `open`, `nearest`), tested.
-2. **Short frame forms** (read only is required; writing is optional):
+2. **Short frame forms** ✅ (parse + expand in tunnel.rs) (read only is required; writing is optional):
    `0x13` STREAM (token last byte → one of *our* tokens), `0x14` DATA (seq u24 → nearest to highest seq),
    `0x15` FECDATA (gen u16, idx u8), `0x16` FECREPAIR (gen u16, k-1, idx, coded; seed = fec.RepairSeed(gen, idx)).
    Number folding: `near(at, last, bits) = at + sign_extend_shift((last-at)<<(32-bits))>>(32-bits)`.
@@ -45,8 +45,8 @@ This crate currently speaks the 310.34 forms (CAP_PQ|CAP_STREAM|CAP_DATAGRAM); i
 
 ## Order of work
 
-1. crypto.rs short header ✅
-2. frame.rs short forms + expand (needs `near`) — in progress
+1. crypto.rs short header ✅ (test: crypto::tests::short_headers_wrap_the_counter)
+2. frame.rs short forms + tunnel expand ✅ (test: frame::stream_frame_tests::short_forms_parse)
 3. stream layer 312 (wire.rs types first, then stripe/tally/conn)
 4. enable CAP_312 announcement, interop test against local Go 313.70 server
 5. then: pieces (0/24), cap 17/19/21/25, cap 12/16 ...
