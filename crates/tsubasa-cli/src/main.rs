@@ -153,7 +153,7 @@ fn main() {
                 };
                 match session.open(&pkt) {
                     Ok((pt, _pk)) => match unwrap_fec(Frame::parse(&pt)) {
-                        Ok(Frame::Data { seq, data }) => {
+                        Ok(Frame::Data { seq, data, .. }) => {
                             if let Some((_rtt, echo_seq)) = check_echo_reply(&data, ident) {
                                 if let Some(t) = sent_at.get(&echo_seq) {
                                     println!(
@@ -446,7 +446,7 @@ fn stream_probe(
                     None => buf[..n].to_vec(),
                 };
                 if let Ok((pt, _)) = session.open(&pkt) {
-                    if let Ok(Frame::Stream { token: t, data }) = unwrap_fec(Frame::parse(&pt)) {
+                    if let Ok(Frame::Stream { token: t, data, .. }) = unwrap_fec(Frame::parse(&pt)) {
                         if t == token {
                             conn.receive(&data, Instant::now());
                         }

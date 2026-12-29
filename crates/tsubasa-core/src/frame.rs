@@ -40,6 +40,7 @@ pub enum Frame {
     Data {
         seq: u32,
         data: Vec<u8>,
+        short: bool,
     },
     Frag {
         msg_id: u16,
@@ -69,6 +70,7 @@ pub enum Frame {
         generation: u32,
         index: u16,
         inner: Vec<u8>,
+        short: bool,
     },
     FecRepair {
         generation: u32,
@@ -76,6 +78,7 @@ pub enum Frame {
         e: u16,
         seed: u32,
         coded: Vec<u8>,
+        short: bool,
     },
     FecCfg {
         repairs: u16,
@@ -111,6 +114,7 @@ pub enum Frame {
     Stream {
         token: u32,
         data: Vec<u8>,
+        short: bool,
     },
     Ports {
         ask: bool,
@@ -165,6 +169,7 @@ impl Frame {
                 Ok(Frame::Data {
                     seq: be32(plain, 3),
                     data: plain[DATA_HDR..DATA_HDR + n].to_vec(),
+                    short: false,
                 })
             }
             0x02 => {
@@ -246,6 +251,7 @@ impl Frame {
                     generation: be32(plain, 1),
                     index: be16(plain, 5),
                     inner: plain[7..].to_vec(),
+                    short: false,
                 })
             }
             0x08 => {
@@ -262,6 +268,7 @@ impl Frame {
                     e: be16(plain, 7),
                     seed: be32(plain, 9),
                     coded: plain[13..13 + e].to_vec(),
+                    short: false,
                 })
             }
             0x09 => {
@@ -347,6 +354,52 @@ impl Frame {
                 Ok(Frame::Stream {
                     token: be32(plain, 3),
                     data: plain[7..7 + n].to_vec(),
+                    short: false,
+                })
+            }
+            // Short forms, to a peer that announced CAP_312 (PROTOCOL.md 5.11).
+            0x13 => {
+                if plain.len() < 2 {
+                    return Err(FrameError::Short);
+                }
+                Ok(Frame::Stream {
+                    token: plain[1] as u32,
+                    data: plain[2..].to_vec(),
+                    short: true,
+                })
+            }
+            0x14 => {
+                if plain.len() < 4 {
+                    return Err(FrameError::Short);
+                }
+                Ok(Frame::Data {
+                    seq: (plain[1] as u32) << 16 | (plain[2] as u32) << 8 | plain[3] as u32,
+                    data: plain[4..].to_vec(),
+                    short: true,
+                })
+            }
+            0x15 => {
+                if plain.len() < 4 {
+                    return Err(FrameError::Short);
+                }
+                Ok(Frame::FecData {
+                    generation: be16(plain, 1) as u32,
+                    index: plain[3] as u16,
+                    inner: plain[4..].to_vec(),
+                    short: true,
+                })
+            }
+            0x16 => {
+                if plain.len() < 5 {
+                    return Err(FrameError::Short);
+                }
+                Ok(Frame::FecRepair {
+                    generation: be16(plain, 1) as u32,
+                    k: plain[3] as u16 + 1,
+                    e: (plain.len() - 5) as u16,
+                    seed: 0,
+                    coded: plain[5..].to_vec(),
+                    short: true,
                 })
             }
             0x10 => {
@@ -583,7 +636,7 @@ mod tests {
         let f = build_data(b"hello", 7, 32).unwrap();
         assert_eq!(f.len(), 32);
         match Frame::parse(&f).unwrap() {
-            Frame::Data { seq, data } => {
+            Frame::Data { seq, data, .. } => {
                 assert_eq!(seq, 7);
                 assert_eq!(data, b"hello");
             }
@@ -607,7 +660,7 @@ mod stream_frame_tests {
         let f = build_stream(0x1234abcd, b"hello stream", 0).unwrap();
         assert_eq!(f.len(), 7 + 12);
         match Frame::parse(&f).unwrap() {
-            Frame::Stream { token, data } => {
+            Frame::Stream { token, data, .. } => {
                 assert_eq!(token, 0x1234abcd);
                 assert_eq!(data, b"hello stream");
             }
@@ -615,5 +668,46 @@ mod stream_frame_tests {
         }
         let padded = build_stream(7, b"x", 100).unwrap();
         assert_eq!(padded.len(), 100);
+    }
+
+    #[test]
+    fn short_forms_parse() {
+        // 5.11: the four the most datagrams are, without the lengths the
+        // peer knows.
+        match Frame::parse(b"\x13\x2ahello").unwrap() {
+            Frame::Stream { token, data, short } => {
+                assert_eq!(token, 0x2a);
+                assert_eq!(data, b"hello");
+                assert!(short);
+            }
+            other => panic!("{other:?}"),
+        }
+        match Frame::parse(b"\x14\x01\x02\x03data").unwrap() {
+            Frame::Data { seq, data, short } => {
+                assert_eq!(seq, 0x010203);
+                assert_eq!(data, b"data");
+                assert!(short);
+            }
+            other => panic!("{other:?}"),
+        }
+        match Frame::parse(b"\x15\x00\x21\x07inner").unwrap() {
+            Frame::FecData { generation, index, inner, short } => {
+                assert_eq!(generation, 0x21);
+                assert_eq!(index, 7);
+                assert_eq!(inner, b"inner");
+                assert!(short);
+            }
+            other => panic!("{other:?}"),
+        }
+        match Frame::parse(b"\x16\x00\x02\x04\x05codedbytes").unwrap() {
+            Frame::FecRepair { generation, k, e, coded, short, .. } => {
+                assert_eq!(generation, 2);
+                assert_eq!(k, 5);
+                assert_eq!(e, 10);
+                assert_eq!(coded, b"codedbytes");
+                assert!(short);
+            }
+            other => panic!("{other:?}"),
+        }
     }
 }

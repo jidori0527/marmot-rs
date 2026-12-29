@@ -39,9 +39,46 @@ pub const CAP_PQ: u64 = 1 << 0;
 pub const CAP_STREAM: u64 = 1 << 3;
 pub const CAP_DATAGRAM: u64 = 1 << 4;
 pub const CAP_CARRY: u64 = 1 << 5;
+pub const CAP_HOPS: u64 = 1 << 6;
+/// The two bits 310.34 knows: every stripe in a report, stripes of datagrams.
+pub const CAP_310: u64 = (1 << 7) | (1 << 8);
+pub const CAP_BACK: u64 = 1 << 12;
+/// The forms of 312: short data headers (PROTOCOL.md 4.2) and short frames.
+pub const CAP_312: u64 = 1 << 15;
+pub const CAP_TWO_KEYS: u64 = 1 << 16;
+pub const CAP_ALONG: u64 = 1 << 17;
+pub const CAP_WAITS: u64 = 1 << 18;
+pub const CAP_DATAGRAM_PACKET: u64 = 1 << 19;
+pub const CAP_ANY_CUT: u64 = 1 << 20;
+pub const CAP_PROBED: u64 = 1 << 21;
+pub const CAP_ELSEWHERE: u64 = 1 << 22;
+pub const CAP_NAMED: u64 = 1 << 23;
+pub const CAP_THIRDS: u64 = 1 << 24;
+pub const CAP_BRIEF: u64 = 1 << 25;
+pub const CAP_RUNS: u64 = 1 << 26;
+pub const CAP_OUTSIDERS: u64 = 1 << 27;
 /// What the Go build announces.  A peer that announces CAP_PQ must run the
 /// ML-KEM exchange next; this crate can leave it out (`Initiator::announce`).
 pub const CAPABILITIES: u64 = CAP_PQ | CAP_STREAM | CAP_DATAGRAM;
+
+/// The header of a data packet: session id and counter (PROTOCOL.md 4).
+pub const HEADER_SIZE: usize = 12;
+/// The short header of a session with CAP_312 (PROTOCOL.md 4.2).
+pub const SHORT_HEADER: usize = 8;
+/// How many numbers a short header tells apart.
+pub const SHORT_NUMBERS: u64 = 1 << 24;
+
+/// The packet number that ends in the three bytes of `low` and is nearest to
+/// `next`, the one after the highest that has come (PROTOCOL.md 4.2).
+pub fn nearest(next: u64, low: u64) -> u64 {
+    let mut n = next & !(SHORT_NUMBERS - 1) | low;
+    if n + SHORT_NUMBERS / 2 <= next {
+        n += SHORT_NUMBERS;
+    } else if n > next + SHORT_NUMBERS / 2 && n >= SHORT_NUMBERS {
+        n -= SHORT_NUMBERS;
+    }
+    n & NUMBER_MASK
+}
 
 const FIELD_VERSIONS: u8 = 1;
 const FIELD_CAPS: u8 = 2;
@@ -454,10 +491,20 @@ impl Session {
         let phase = self.phase.borrow();
         let k = phase[ph].as_ref().ok_or(Error::Auth)?;
         let ctr = (if ph == 1 { 1u64 << 63 } else { 0 }) | (path as u64) << PATH_SHIFT | num;
-        let mut out = Vec::with_capacity(12 + frame.len() + TAG_SIZE);
+        let mut out = Vec::with_capacity(HEADER_SIZE + frame.len() + TAG_SIZE);
         out.extend_from_slice(&self.id.to_be_bytes());
-        out.extend_from_slice(&ctr.to_be_bytes());
-        let ct = seal_gcm(&k.send, &nonce_for(ctr), frame, &out[..12]);
+        if self.has(CAP_312) {
+            // All that is left of the counter: its first byte (key phase and
+            // path) and its last three (PROTOCOL.md 4.2).
+            out.push((ctr >> PATH_SHIFT) as u8);
+            out.push((ctr >> 16) as u8);
+            out.push((ctr >> 8) as u8);
+            out.push(ctr as u8);
+        } else {
+            out.extend_from_slice(&ctr.to_be_bytes());
+        }
+        let head = if self.has(CAP_312) { SHORT_HEADER } else { HEADER_SIZE };
+        let ct = seal_gcm(&k.send, &nonce_for(ctr), frame, &out[..head]);
         out.extend_from_slice(&ct);
         Ok(out)
     }
@@ -481,13 +528,33 @@ impl Session {
 
     /// Authenticate and decrypt a wire data packet.
     pub fn open(&self, wire: &[u8]) -> Result<(Vec<u8>, Packet), Error> {
-        if wire.len() < 12 + TAG_SIZE {
+        let short = self.has(CAP_312);
+        let head = if short { SHORT_HEADER } else { HEADER_SIZE };
+        if wire.len() < head + TAG_SIZE {
             return Err(Error::Short);
         }
         if u32::from_be_bytes(wire[0..4].try_into().unwrap()) != self.id {
             return Err(Error::WrongSession);
         }
-        let ctr = u64::from_be_bytes(wire[4..12].try_into().unwrap());
+        let ctr = if short {
+            let b0 = wire[4] as u64;
+            let path = (b0 & 0x7f) as usize;
+            if path >= MAX_PATHS {
+                return Err(Error::Auth);
+            }
+            let ph = (b0 >> 7) as usize;
+            let next = {
+                let wins = self.windows.borrow();
+                match wins[ph][path].as_ref() {
+                    Some(w) if w.init => w.last + 1,
+                    _ => 0,
+                }
+            };
+            let low = (wire[5] as u64) << 16 | (wire[6] as u64) << 8 | wire[7] as u64;
+            (b0 << PATH_SHIFT) | nearest(next, low)
+        } else {
+            u64::from_be_bytes(wire[4..12].try_into().unwrap())
+        };
         let pk = parse_counter(ctr);
         if pk.path as usize >= MAX_PATHS {
             return Err(Error::Auth);
@@ -496,7 +563,7 @@ impl Session {
         let pt = {
             let phase = self.phase.borrow();
             let k = phase[ph].as_ref().ok_or(Error::Auth)?;
-            open_gcm(&k.recv, &nonce_for(ctr), &wire[12..], &wire[..12])?
+            open_gcm(&k.recv, &nonce_for(ctr), &wire[head..], &wire[..head])?
         };
         let mut wins = self.windows.borrow_mut();
         let w = &mut wins[ph][pk.path as usize];
@@ -816,6 +883,46 @@ mod tests {
             Err(e) => assert_eq!(e, Error::Version { peer_min: 1, peer_max: 1, min: 2, max: 2 }),
             Ok(_) => panic!("a version-less reply must not open a session"),
         }
+    }
+
+    #[test]
+    fn short_headers_wrap_the_counter() {
+        let psk = derive_psk(b"test-password");
+        let mut init = Initiator::new(psk);
+        init.announce(CAP_STREAM | CAP_DATAGRAM | CAP_312);
+        let hello = init.hello();
+        let mut resp = Responder::new(psk);
+        resp.announce(CAPABILITIES | CAP_312);
+        let (resp_pkt, server) = resp.accept(&hello).expect("accept");
+        let client = init.finish(&resp_pkt).expect("finish");
+        assert_eq!(client.caps(), CAP_STREAM | CAP_DATAGRAM | CAP_312);
+
+        let wire = client.seal(b"\x03").unwrap();
+        assert_eq!(wire.len(), SHORT_HEADER + 1 + TAG_SIZE);
+        assert_eq!(wire[4], 0); // phase 0, path 0
+        assert_eq!(&wire[5..8], &[0, 0, 0]);
+        let (pt, pk) = server.open(&wire).unwrap();
+        assert_eq!(pt, b"\x03");
+        assert_eq!(pk.number, 0);
+        assert_eq!(server.open(&wire), Err(Error::Replay));
+
+        // numbers run on under the short header, three bytes each
+        for i in 1..300u32 {
+            let w = client.seal(&[1]).unwrap();
+            let (_, p) = server.open(&w).unwrap();
+            assert_eq!(p.number, i as u64);
+        }
+        // and the other direction too
+        let back = server.seal(b"hi").unwrap();
+        assert_eq!(back.len(), SHORT_HEADER + 2 + TAG_SIZE);
+        let (pt2, pk2) = client.open(&back).unwrap();
+        assert_eq!(pt2, b"hi");
+        assert_eq!(pk2.number, 0);
+
+        // nearest(): the number ending in low nearest to next
+        assert_eq!(nearest((1 << 24) + 5, 3), (1 << 24) + 3);
+        assert_eq!(nearest(0, (1 << 24) - 1), (1 << 24) - 1);
+        assert_eq!(nearest(5, (1 << 24) - 1), (1 << 24) - 1);
     }
 
     #[test]

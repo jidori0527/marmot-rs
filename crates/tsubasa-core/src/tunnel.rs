@@ -201,6 +201,12 @@ pub struct Tunnel {
     paths: Vec<PathState>,
     hops: Vec<HopStat>,
     fields: Fields,
+    /// Tokens this end has sent a STREAM with: a short STREAM names one of
+    /// them by its last byte (PROTOCOL.md 5.11).
+    said_tokens: Vec<u32>,
+    /// The newest DATA sequence seen, from which a short DATA's last 24 bits
+    /// are made whole.
+    recv_seq_high: u32,
     /// Buffer sizes the kernel granted the primary UDP socket.
     pub udp_rcv_buf: i32,
     pub udp_snd_buf: i32,
@@ -389,6 +395,8 @@ impl Tunnel {
             paths: states,
             hops: Vec::new(),
             fields,
+            said_tokens: Vec::new(),
+            recv_seq_high: 0,
             udp_rcv_buf,
             udp_snd_buf,
         })
@@ -636,6 +644,12 @@ impl Tunnel {
     /// Seal one STREAM-channel packet (`build_stream`, type 0x0f) and send it.
     pub fn send_stream(&mut self, token: u32, pkt: &[u8]) -> io::Result<()> {
         self.report_now();
+        if !self.said_tokens.contains(&token) {
+            self.said_tokens.push(token);
+            if self.said_tokens.len() > 64 {
+                self.said_tokens.remove(0);
+            }
+        }
         let path = self.next_path();
         let f = frame::build_stream(token, pkt, 0)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("{e:?}")))?;
@@ -875,8 +889,38 @@ impl Tunnel {
             self.paths[path].recv_owed = true;
             self.send_fields_on(path, true);
         }
-        if let Ok(f) = Frame::parse(body) {
+        if let Ok(mut f) = Frame::parse(body) {
+            if !self.expand(&mut f) {
+                return;
+            }
             self.handle_frame(path, f, ips, streams, 0);
+        }
+    }
+
+    /// Find the whole of the numbers that a frame in its short form carries
+    /// the last bytes of (PROTOCOL.md 5.11): the one nearest to the latest
+    /// there has been, or of a token the one this end has said. False where
+    /// nothing of this end said ends so.
+    fn expand(&mut self, f: &mut Frame) -> bool {
+        match f {
+            Frame::Stream { token, short: true, .. } => {
+                let b = *token as u8;
+                match self.said_tokens.iter().rev().find(|t| **t as u8 == b) {
+                    Some(t) => {
+                        *token = *t;
+                        true
+                    }
+                    None => false,
+                }
+            }
+            Frame::Data { seq, short: true, .. } => {
+                let at = self.recv_seq_high;
+                let diff = seq.wrapping_sub(at) << 8;
+                *seq = at.wrapping_add((diff as i32 >> 8) as u32);
+                self.recv_seq_high = *seq;
+                true
+            }
+            _ => true,
         }
     }
 
@@ -970,11 +1014,13 @@ impl Tunnel {
                 out.push(data);
             }
             Frame::FecData { inner, .. } if depth < 2 => {
-                if let Ok(f) = Frame::parse(&inner) {
-                    self.handle_frame(rx_path, f, out, streams, depth + 1);
+                if let Ok(mut f) = Frame::parse(&inner) {
+                    if self.expand(&mut f) {
+                        self.handle_frame(rx_path, f, out, streams, depth + 1);
+                    }
                 }
             }
-            Frame::Stream { token, data } => {
+            Frame::Stream { token, data, .. } => {
                 streams.push((token, data));
             }
             Frame::Ack {
