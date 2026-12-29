@@ -56,9 +56,17 @@ This crate currently speaks the 310.34 forms (CAP_PQ|CAP_STREAM|CAP_DATAGRAM); i
 
 1. crypto.rs short header ✅ (test: crypto::tests::short_headers_wrap_the_counter)
 2. frame.rs short forms + tunnel expand ✅ (test: frame::stream_frame_tests::short_forms_parse)
-3. stream layer 312 (wire.rs types first, then stripe/tally/conn)
-4. enable CAP_312 announcement, interop test against local Go 313.70 server
-5. then: pieces (0/24), cap 17/19/21/25, cap 12/16 ...
+3. stream layer 312: wire forms ✅, tally 400 ✅, brief field ✅, uncut setTry ✅ (see 3b list)
+4. CAP_312 + CAP_310 announced in CAPABILITIES ✅ (2026-12-29)
+   - DataShaper::new_short (inner=8) selected when Session::has(CAP_312) — tunnel.rs & cli
+   - Session::seal_path_ctr()/header_size(); tunnel uses pk.number instead of parsing wire[4..12]
+   - cli: --caps 312 (adds CAP_310|CAP_312), short STREAM token match in stream_probe
+   - tested vs local 313.70 server: handshake caps 0x8199; plain stream HTTP 200; look QUIC stream HTTP 200 (50 KB in 96 ms)
+   - echo 200000B incomplete on both 312 and pre-312 baselines (CLI harness: flow control) — not a 312 regression
+5. TODO: WAYS/lostAgain ignored (timing/odds only, single path), PROBE round 0 (5.4) not implemented,
+   brief send side not implemented (this client sends no datagrams), FULL stream layer 312 self-test
+   (lossy link) still to do before calling CAP_312 solid.
+6. then: pieces (0/24), cap 17/19/21/25, cap 12/16 ...
 
 ## Test harness
 

@@ -2346,12 +2346,21 @@ impl Conn {
         let idx = {
             let idx = self.set_of(first, f.brief);
             let st = &mut self.sets[idx];
+            if st.uncut && !f.uncut && !f.brief {
+                st.k = 0;
+                st.repairs.clear(); // the sender codes it in halves from here on
+            }
             if st.k == 0 {
                 st.span = span;
                 st.k = k;
                 st.e = f.data.len();
+                st.uncut = f.uncut;
             }
-            if st.span != span || st.k != k || f.data.len() != st.e || st.repairs.len() >= 2 * k + 8
+            if st.span != span
+                || st.k != k
+                || f.data.len() != st.e
+                || st.uncut != f.uncut
+                || st.repairs.len() >= 2 * k + 8
             {
                 return;
             }
@@ -2371,13 +2380,15 @@ impl Conn {
     }
 
     fn set_try(&mut self, idx: usize, now: Instant) {
-        let (first, span, k, e, whole) = {
+        let (first, span, k, e, whole, uncut) = {
             let st = &self.sets[idx];
-            (st.first, st.span, st.k, st.e, st.whole)
+            (st.first, st.span, st.k, st.e, st.whole, st.uncut)
         };
         if k == 0 || whole {
             return; // no repair of it has come, or none is needed
         }
+        // How many symbols each of its packets is coded as.
+        let cut = if uncut { 1usize } else { 2usize };
         // gather: the packets of the set that are here, by index
         let mut have: Vec<Option<Vec<u8>>> = vec![None; k];
         let mut missing = k as i64;
@@ -2409,15 +2420,19 @@ impl Conn {
             self.set_whole(idx);
             return;
         }
-        if repairs.len() < 2 * missing as usize {
+        if repairs.len() < cut * missing as usize {
             return; // wait for more
         }
-        let mut halves: Vec<Option<Vec<u8>>> = vec![None; 2 * k];
+        let mut halves: Vec<Option<Vec<u8>>> = vec![None; cut * k];
         for (i, b) in have.iter().enumerate() {
             if let Some(b) = b {
-                let h = (b.len() + 1) / 2;
-                halves[2 * i] = Some(b[..h].to_vec());
-                halves[2 * i + 1] = Some(b[h..].to_vec());
+                if uncut {
+                    halves[i] = Some(b.to_vec());
+                } else {
+                    let h = (b.len() + 1) / 2;
+                    halves[2 * i] = Some(b[..h].to_vec());
+                    halves[2 * i + 1] = Some(b[h..].to_vec());
+                }
             }
         }
         let reps: Vec<FecRepair> = repairs
@@ -2433,13 +2448,15 @@ impl Conn {
         };
         let mut rebuilt: Vec<Vec<u8>> = Vec::new();
         for (i, b) in have.iter().enumerate() {
-            if b.is_none() {
-                let mut v = got[2 * i].clone().unwrap_or_default();
-                v.extend_from_slice(&got[2 * i + 1].clone().unwrap_or_default());
+            if b.is_none() && cut * i + cut <= got.len() {
+                let mut v = got[cut * i].clone().unwrap_or_default();
+                for j in 1..cut {
+                    v.extend_from_slice(&got[cut * i + j].clone().unwrap_or_default());
+                }
                 rebuilt.push(v);
             }
         }
-        self.repairs_over += (repairs.len() - 2 * missing as usize) as u64;
+        self.repairs_over += (repairs.len() - cut * missing as usize) as u64;
         self.set_whole(idx);
         for b in rebuilt {
             self.on_rebuilt(&b, now);

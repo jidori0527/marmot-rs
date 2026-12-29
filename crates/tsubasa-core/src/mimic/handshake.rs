@@ -504,12 +504,16 @@ pub fn chrome_quic_params() -> Vec<u8> {
 
 pub const CONN_ID_LEN: usize = 8;
 pub const DATA_OVERHEAD_CLIENT: usize = 1 + CONN_ID_LEN;
-const SHORT_HDR_INNER: usize = 12;
+/// Bytes of the packet's header that the QUIC look masks: 12, or 8 for a
+/// session with CAP_312 (PROTOCOL.md 8.4).
+const HDR_INNER: usize = 12;
+const HDR_INNER_SHORT: usize = 8;
 
 pub struct DataShaper {
     hp: Aes128,
     cid: Aes128,
     client: bool,
+    inner: usize,
 }
 
 impl DataShaper {
@@ -524,7 +528,15 @@ impl DataShaper {
             hp: key(b"tsubasa quic data hp v1"),
             cid: key(b"tsubasa quic data cid v1"),
             client,
+            inner: HDR_INNER,
         }
+    }
+
+    /// The shaper for the packets of a session with short headers (CAP_312).
+    pub fn new_short(psk: &[u8; 32], client: bool) -> Self {
+        let mut d = Self::new(psk, client);
+        d.inner = HDR_INNER_SHORT;
+        d
     }
 
     pub fn overhead(&self) -> usize {
@@ -555,7 +567,7 @@ impl DataShaper {
     }
 
     pub fn wrap(&self, pkt: &[u8]) -> Vec<u8> {
-        assert!(pkt.len() >= SHORT_HDR_INNER + 16, "data packet too short");
+        assert!(pkt.len() >= self.inner + 16, "data packet too short");
         let mut first = [0u8; 1];
         rand::rngs::OsRng.fill_bytes(&mut first);
         let mut out = Vec::with_capacity(DATA_OVERHEAD_CLIENT + pkt.len());
@@ -566,8 +578,8 @@ impl DataShaper {
         }
         let at = out.len();
         out.extend_from_slice(pkt);
-        let m = self.mask(&out[at + SHORT_HDR_INNER..]);
-        for i in 0..SHORT_HDR_INNER {
+        let m = self.mask(&out[at + self.inner..]);
+        for i in 0..self.inner {
             out[at + i] ^= m[i];
         }
         out
@@ -583,12 +595,12 @@ impl DataShaper {
 
     pub fn unwrap(&self, b: &[u8]) -> Option<Vec<u8>> {
         let at = self.header_at();
-        if b.len() < at + SHORT_HDR_INNER + 16 || b[0] & 0xc0 != 0x40 {
+        if b.len() < at + self.inner + 16 || b[0] & 0xc0 != 0x40 {
             return None;
         }
         let mut out = b[at..].to_vec();
-        let m = self.mask(&out[SHORT_HDR_INNER..]);
-        for i in 0..SHORT_HDR_INNER {
+        let m = self.mask(&out[self.inner..]);
+        for i in 0..self.inner {
             out[i] ^= m[i];
         }
         if !self.client {
@@ -602,10 +614,10 @@ impl DataShaper {
 
     pub fn peek_sid(&self, b: &[u8]) -> Option<u32> {
         let at = self.header_at();
-        if b.len() < at + SHORT_HDR_INNER + 16 || b[0] & 0xc0 != 0x40 {
+        if b.len() < at + self.inner + 16 || b[0] & 0xc0 != 0x40 {
             return None;
         }
-        let m = self.mask(&b[at + SHORT_HDR_INNER..]);
+        let m = self.mask(&b[at + self.inner..]);
         let mut hdr = [0u8; 5];
         for i in 0..5 {
             hdr[i] = b[at + i] ^ m[i];

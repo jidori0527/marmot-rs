@@ -378,11 +378,16 @@ impl Tunnel {
             seen: false,
         });
         fields.want_hops = session.peer_caps() & (1 << 6) != 0;
+        let shaper = if session.has(crypto::CAP_312) {
+            DataShaper::new_short(&psk, true)
+        } else {
+            DataShaper::new(&psk, true)
+        };
         Ok(Tunnel {
             socks,
             pending_paths,
             session,
-            shaper: Some(DataShaper::new(&psk, true)),
+            shaper: Some(shaper),
             seq: 0,
             sent: 0,
             recv: 0,
@@ -485,22 +490,14 @@ impl Tunnel {
     /// Seal one version-2 plaintext on `path`, shape it, write it and remember
     /// the send by its counter for round-trip reports.
     fn write_plain_on(&mut self, path: usize, plain: Vec<u8>, want: bool) -> io::Result<()> {
-        let mut wire = self
+        let (mut wire, ctr) = self
             .session
-            .seal_path(path as u8, &plain)
+            .seal_path_ctr(path as u8, &plain)
             .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("{e:?}")))?;
         if want {
             // seal_path returns the sealed datagram; the flag is inside the
             // plaintext, so nothing to set here.
         }
-        // capture the counter before the shaper rewrites the datagram
-        let ctr = if wire.len() >= 12 {
-            let mut b = [0u8; 8];
-            b.copy_from_slice(&wire[4..12]);
-            u64::from_be_bytes(b)
-        } else {
-            0
-        };
         if let Some(s) = &self.shaper {
             wire = s.wrap(&wire);
         }
@@ -849,15 +846,13 @@ impl Tunnel {
             },
             None => wire.to_vec(),
         };
-        if pkt.len() < 12 {
+        if pkt.len() < self.session.header_size() + crypto::TAG_SIZE {
             return;
         }
-        let mut cb = [0u8; 8];
-        cb.copy_from_slice(&pkt[4..12]);
-        let raw_ctr = u64::from_be_bytes(cb);
         let Ok((pt, pk)) = self.session.open(&pkt) else {
             return;
         };
+        let raw_ctr = pk.number;
         self.last_heard = Instant::now();
         let path = pk.path as usize;
         if path < self.paths.len() {

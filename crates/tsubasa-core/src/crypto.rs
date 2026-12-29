@@ -59,7 +59,7 @@ pub const CAP_RUNS: u64 = 1 << 26;
 pub const CAP_OUTSIDERS: u64 = 1 << 27;
 /// What the Go build announces.  A peer that announces CAP_PQ must run the
 /// ML-KEM exchange next; this crate can leave it out (`Initiator::announce`).
-pub const CAPABILITIES: u64 = CAP_PQ | CAP_STREAM | CAP_DATAGRAM;
+pub const CAPABILITIES: u64 = CAP_PQ | CAP_STREAM | CAP_DATAGRAM | CAP_310 | CAP_312;
 
 /// The header of a data packet: session id and counter (PROTOCOL.md 4).
 pub const HEADER_SIZE: usize = 12;
@@ -477,7 +477,7 @@ impl Session {
         self.phase.borrow_mut()[0] = None;
     }
 
-    fn seal_phase(&self, ph: usize, path: u8, frame: &[u8]) -> Result<Vec<u8>, Error> {
+    fn seal_phase(&self, ph: usize, path: u8, frame: &[u8]) -> Result<(Vec<u8>, u64), Error> {
         if path as usize >= MAX_PATHS {
             return Err(Error::BadPath);
         }
@@ -506,20 +506,34 @@ impl Session {
         let head = if self.has(CAP_312) { SHORT_HEADER } else { HEADER_SIZE };
         let ct = seal_gcm(&k.send, &nonce_for(ctr), frame, &out[..head]);
         out.extend_from_slice(&ct);
-        Ok(out)
+        Ok((out, ctr))
     }
 
     /// Wrap an inner frame into a wire data packet on a path, under the
     /// session's current keys.
     pub fn seal_path(&self, path: u8, frame: &[u8]) -> Result<Vec<u8>, Error> {
+        self.seal_path_ctr(path, frame).map(|(v, _)| v)
+    }
+
+    /// As `seal_path`, and the counter the packet carries.
+    pub fn seal_path_ctr(&self, path: u8, frame: &[u8]) -> Result<(Vec<u8>, u64), Error> {
         let ph = if self.upgraded.get() { 1 } else { 0 };
         self.seal_phase(ph, path, frame)
+    }
+
+    /// How long the header of the session's data packets is.
+    pub fn header_size(&self) -> usize {
+        if self.has(CAP_312) {
+            SHORT_HEADER
+        } else {
+            HEADER_SIZE
+        }
     }
 
     /// Seal under the handshake's keys whatever the session's phase: for
     /// frames a peer that has not finished the exchange must still read.
     pub fn seal_initial(&self, frame: &[u8]) -> Result<Vec<u8>, Error> {
-        self.seal_phase(0, 0, frame)
+        self.seal_phase(0, 0, frame).map(|(v, _)| v)
     }
 
     pub fn seal(&self, frame: &[u8]) -> Result<Vec<u8>, Error> {

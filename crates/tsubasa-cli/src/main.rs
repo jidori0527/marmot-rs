@@ -70,6 +70,7 @@ fn parse_args() -> Args {
                         "stream" => a.caps |= CAP_STREAM,
                         "datagram" => a.caps |= CAP_DATAGRAM,
                         "pq" => a.caps |= crypto::CAP_PQ,
+                        "312" => a.caps |= crypto::CAP_310 | crypto::CAP_312,
                         _ => {}
                     }
                 }
@@ -246,7 +247,12 @@ fn look_handshake(
                             let _ = sock.send(&d);
                         }
                     }
-                    return (sess, Some(DataShaper::new(&psk, true)));
+                    let shaper = if sess.has(tsubasa_core::crypto::CAP_312) {
+                        DataShaper::new_short(&psk, true)
+                    } else {
+                        DataShaper::new(&psk, true)
+                    };
+                    return (sess, Some(shaper));
                 }
                 Ok(None) => {}
                 Err(e) => {
@@ -447,7 +453,8 @@ fn stream_probe(
                 };
                 if let Ok((pt, _)) = session.open(&pkt) {
                     if let Ok(Frame::Stream { token: t, data, .. }) = unwrap_fec(Frame::parse(&pt)) {
-                        if t == token {
+                        // A short STREAM (0x13) names the token by its last byte.
+                        if t == token || t as u8 == token as u8 {
                             conn.receive(&data, Instant::now());
                         }
                     }
