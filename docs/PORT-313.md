@@ -41,6 +41,14 @@ This crate currently speaks the 310.34 forms (CAP_PQ|CAP_STREAM|CAP_DATAGRAM); i
    "beside a download" separated (two open stripes per path), whole-coded stripe repairs, per-path progress,
    report >32 stripes. This is the big one: stripe.rs/tally.rs/conn.rs/wire.rs.
    - 3a wire.rs: all 312 frame types parse ✅ (F_BMEMBER…, brief/uncut, LAST→STREAM+MEMBER, LREPAIR seed) — tests frames_312_parse
+   - 3b tally: read_tally accepts up to STRIPES_ALL=400 ✅ (was 32)
+   - 3b list:
+     - member_of → (first, index, brief); RecvSet to tell brief stripes apart (brief & normal sets can overlap: "two stripes may be open at a time, one of each kind"; setOf(of, brief))
+     - conn: c.ways[path] from WAYS + passed(lane) in flying()/settle; else server's WAYS is ignored (loss: got ignored anyway)
+     - AGAIN (thousandths) → lostAgain (used only in coveredSpells odds, send side)
+     - uncut: repair of a stripe coded whole: fec.Block with whole packets (Go stripe.uncut / block E); Rust fec.rs Block is the halves layout
+     - brief rounds/`datagramLife`, briefTimer (send side, brief stripes of datagrams)
+     - >32 stripes in a report: only after CAP_310 bits 7|8 announced (reads310)
 4. **PROBE round 0** when a length stops arriving (5.4) — tunnel/keepalive logic.
 5. **faketcp TCP-header re-assembly (section 9)** — not needed: this client is UDP only.
 

@@ -8,6 +8,8 @@ use super::wire::{put_uv, uvarint, Reader, F_TALLY};
 pub const ARRIVAL_SPAN: usize = 4096;
 pub const LATE_SPAN: usize = 512;
 pub const MAX_STRIPES_NAMED: usize = 32;
+/// How many stripes a report a peer that reads 312 may name (Go stripesAll).
+pub const STRIPES_ALL: usize = 400;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HeldStripe {
@@ -71,7 +73,7 @@ pub fn read_tally(r: &mut Reader) -> Option<Tally> {
     if r.err
         || settled > t.largest + 1
         || next > t.largest + 1
-        || (n >> 1) as usize > MAX_STRIPES_NAMED
+        || (n >> 1) as usize > STRIPES_ALL
     {
         return None;
     }
