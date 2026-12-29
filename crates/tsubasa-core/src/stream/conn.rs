@@ -880,7 +880,7 @@ impl Conn {
                 _ => eliciting = true,
             }
         }
-        let (of, index) = member_of(pn, frames);
+        let (of, index, brief) = member_of(pn, frames);
         let is_member = of != 0;
         let dup = self.store.got(pn);
         if !dup {
@@ -894,7 +894,7 @@ impl Conn {
                 return;
             }
             if is_member {
-                let i = self.set_of(of);
+                let i = self.set_of(of, brief);
                 self.sets[i].got += 1;
             }
         }
@@ -2290,13 +2290,14 @@ impl Conn {
         self.sets.len() < MAX_RECV_SETS
     }
 
-    fn set_of(&mut self, first: u64) -> usize {
+    fn set_of(&mut self, first: u64, brief: bool) -> usize {
         let (i, ok) = self.find_set(first);
         if ok {
             return i;
         }
         self.sets.insert(i, RecvSet {
             first,
+            brief,
             ..Default::default()
         });
         i
@@ -2343,7 +2344,7 @@ impl Conn {
             return;
         }
         let idx = {
-            let idx = self.set_of(first);
+            let idx = self.set_of(first, f.brief);
             let st = &mut self.sets[idx];
             if st.k == 0 {
                 st.span = span;
@@ -2970,13 +2971,13 @@ impl Conn {
     }
 }
 
-fn member_of(pn: u64, frames: &[Frame]) -> (u64, usize) {
+fn member_of(pn: u64, frames: &[Frame]) -> (u64, usize, bool) {
     for f in frames {
         if f.typ == F_MEMBER && f.off < pn && f.id < super::STRIPE_MAX {
-            return (pn - f.off, f.id as usize);
+            return (pn - f.off, f.id as usize, f.brief);
         }
     }
-    (0, 0)
+    (0, 0, false)
 }
 
 /// Go's `sort.Search`: the smallest `i` in `[0, v.len()]` for which

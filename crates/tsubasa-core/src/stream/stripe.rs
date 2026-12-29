@@ -386,6 +386,8 @@ pub struct RecvRepair {
 #[derive(Debug, Default)]
 pub struct RecvSet {
     pub first: u64,
+    /// A stripe of datagrams, or of what goes beside a download (312).
+    pub brief: bool,
     pub span: u64,
     pub k: usize,
     pub e: usize,

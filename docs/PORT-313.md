@@ -43,7 +43,7 @@ This crate currently speaks the 310.34 forms (CAP_PQ|CAP_STREAM|CAP_DATAGRAM); i
    - 3a wire.rs: all 312 frame types parse ✅ (F_BMEMBER…, brief/uncut, LAST→STREAM+MEMBER, LREPAIR seed) — tests frames_312_parse
    - 3b tally: read_tally accepts up to STRIPES_ALL=400 ✅ (was 32)
    - 3b list:
-     - member_of → (first, index, brief); RecvSet to tell brief stripes apart (brief & normal sets can overlap: "two stripes may be open at a time, one of each kind"; setOf(of, brief))
+     - member_of → (first, index, brief); RecvSet.brief set from the member/repair frame (brief & normal sets may overlap: setOf(of, brief)) ✅ partial (stored, not yet used in set merging/setsBelow)
      - conn: c.ways[path] from WAYS + passed(lane) in flying()/settle; else server's WAYS is ignored (loss: got ignored anyway)
      - AGAIN (thousandths) → lostAgain (used only in coveredSpells odds, send side)
      - uncut: repair of a stripe coded whole: fec.Block with whole packets (Go stripe.uncut / block E); Rust fec.rs Block is the halves layout
