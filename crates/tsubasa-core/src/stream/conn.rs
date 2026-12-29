@@ -282,6 +282,10 @@ pub struct Conn {
     next_id: u64,
     closed: bool,
     pn: u64,
+    /// How far each path has got at the far end, by its WAYS (312).
+    ways: Vec<u64>,
+    /// The share of loss the far end says comes after one it lost (AGAIN).
+    lost_again: f64,
     unacked: Vec<Rc<RefCell<SentPacket>>>, // the numbered packets sent, from the far end's settled mark up, in order
     listed: i64,     // their bytes
     settled: u64,    // the bytes of those that were below it
@@ -381,6 +385,8 @@ impl Conn {
             next_id: if cfg.client { 1 } else { 2 },
             closed: false,
             pn: 0,
+            ways: Vec::new(),
+            lost_again: 0.0,
             unacked: Vec::new(),
             listed: 0,
             settled: 0,
@@ -940,12 +946,21 @@ impl Conn {
     }
 
     fn on_frames(&mut self, frames: &[Frame], now: Instant) {
+        let ways: Option<Vec<u8>> = frames
+            .iter()
+            .find(|f| f.typ == F_WAYS)
+            .map(|f| f.data.clone());
+        let ways = ways.as_deref();
         for f in frames {
             match f.typ {
                 F_TALLY => {
                     if let Some(t) = &f.tally {
-                        self.on_tally(t, now);
+                        self.on_tally(t, ways, now);
                     }
+                }
+                F_WAYS | F_COPY => {}
+                F_AGAIN => {
+                    self.lost_again = (f.id as f64 / 1000.0).min(1.0);
                 }
                 F_GONE => {
                     self.gone();
@@ -2581,7 +2596,7 @@ impl Conn {
 
     /// onTally takes a report: everything the sender knows of what became of
     /// its packets.
-    fn on_tally(&mut self, t: &Tally, now: Instant) {
+    fn on_tally(&mut self, t: &Tally, ways: Option<&[u8]>, now: Instant) {
         if t.largest > self.pn {
             self.gone();
             return;
@@ -2629,6 +2644,9 @@ impl Conn {
             ahead: t.ahead,
             missing: t.missing,
         };
+        if let Some(w) = ways {
+            self.read_ways(w, t.largest);
+        }
         // What has arrived, by the far end's count of bytes.
         if t.bytes > was.bytes {
             self.delivered = t.bytes;
@@ -2697,10 +2715,39 @@ impl Conn {
     /// report does not say: it says how many numbers are missing below the
     /// mark and how many bytes arrived there. Every packet settled together
     /// takes the same share of each.
+    /// What the far end says each path has got (WAYS, 312): a path's own
+    /// settled mark, past what is settled for all.
+    fn read_ways(&mut self, ways: &[u8], largest: u64) {
+        let mut r = super::wire::Reader::new(ways);
+        let mut n = r.uv();
+        while n > 0 && !r.err {
+            let path = r.byte() as usize;
+            let short = r.uv();
+            if r.err || short > largest + 1 {
+                return;
+            }
+            while path >= self.ways.len() {
+                self.ways.push(0);
+            }
+            self.ways[path] = std::cmp::max(self.ways[path], largest + 1 - short);
+            n -= 1;
+        }
+    }
+
+    /// The number below which no path waits for more of what went.
+    fn passed(&self) -> u64 {
+        let mut first = self.far.settled;
+        for w in &self.ways {
+            first = std::cmp::max(first, *w);
+        }
+        first
+    }
+
     fn settle(&mut self, t: &Tally, was: &FarState) {
         let mut n = 0usize;
         let mut sent = 0usize;
-        while n < self.unacked.len() && self.unacked[n].borrow().pn < t.settled {
+        let passed = std::cmp::max(t.settled, self.passed());
+        while n < self.unacked.len() && self.unacked[n].borrow().pn < passed {
             sent += self.unacked[n].borrow().size;
             n += 1;
         }

@@ -67,6 +67,10 @@ struct PathState {
     last_ack_number: Option<u64>,
     last_ack_packets: u64,
     last_ack_bytes: u64,
+    /// For a short report (CapBrief): what the last one said of packets and
+    /// of bytes the far end has had.
+    missing: u64,
+    reached: u64,
     loss_sent: f64,
     loss_recv: f64,
     loss_at: Option<Instant>,
@@ -90,6 +94,8 @@ impl PathState {
             rtt_us: 0,
             min_rtt_us: 0,
             last_ack_number: None,
+            missing: 0,
+            reached: 0,
             last_ack_packets: 0,
             last_ack_bytes: 0,
             loss_sent: 0.0,
@@ -947,6 +953,42 @@ impl Tunnel {
                     if p < self.paths.len() {
                         let now = Instant::now();
                         self.paths[p].on_ack(counter, packets, bytes, held, now);
+                    }
+                }
+            }
+            frame::FIELD_BRIEF => {
+                if v.len() >= frame::FIELD_BRIEF_LEN {
+                    let p = v[0] as usize;
+                    let ctr_low =
+                        (v[1] as u64) << 16 | (v[2] as u64) << 8 | v[3] as u64;
+                    let packets_low = (v[4] as u64) << 16 | (v[5] as u64) << 8 | v[6] as u64;
+                    let bytes_low = u32::from_be_bytes(v[7..11].try_into().unwrap()) as u64;
+                    let mut held = (v[14] as u32) << 16 | (v[15] as u32) << 8 | v[16] as u32;
+                    if held == 0x00ff_ffff {
+                        held = u32::MAX;
+                    }
+                    if p < self.paths.len() {
+                        let now = Instant::now();
+                        let st = &mut self.paths[p];
+                        // The whole of the counter: one this end sent, by its last 24 bits.
+                        let counter = st
+                            .sends
+                            .iter()
+                            .rev()
+                            .find(|(c, _)| (*c & 0x00ff_ffff) == ctr_low)
+                            .map(|(c, _)| *c);
+                        if let Some(counter) = counter {
+                            let num = crypto::parse_counter(counter).number;
+                            let packets = frame::near(
+                                num.wrapping_sub(st.missing.min(num)),
+                                packets_low,
+                                24,
+                            );
+                            let bytes = frame::near(st.reached, bytes_low, 32);
+                            st.missing = num.saturating_sub(packets);
+                            st.reached = std::cmp::max(st.reached, bytes);
+                            st.on_ack(counter, packets, bytes, held, now);
+                        }
                     }
                 }
             }

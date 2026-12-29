@@ -26,7 +26,17 @@ pub const FIELD_ADDRS4: u8 = 0x14;
 pub const FIELD_ADDRS6: u8 = 0x15;
 pub const FIELD_PLACE: u8 = 0x16;
 pub const FIELD_EVERY: u8 = 0x17;
+/// A report written short (PROTOCOL.md 3.8, CapBrief).
+pub const FIELD_BRIEF: u8 = 0x05;
 pub const FIELD_ACK_LEN: usize = 37;
+pub const FIELD_BRIEF_LEN: usize = 17;
+
+/// The number nearest to `by` whose last `bits` are those of `low`.
+pub fn near(by: u64, low: u64, bits: u32) -> u64 {
+    let half = 1u64 << (bits - 1);
+    by.wrapping_sub(half)
+        .wrapping_add(low.wrapping_sub(by).wrapping_add(half) & ((1u64 << bits) - 1))
+}
 pub const FIELD_HOP_LEN: usize = 13;
 const ACK_LEN: usize = 38;
 const STATUS_LEN: usize = 14;

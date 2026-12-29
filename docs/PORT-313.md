@@ -63,9 +63,12 @@ This crate currently speaks the 310.34 forms (CAP_PQ|CAP_STREAM|CAP_DATAGRAM); i
    - cli: --caps 312 (adds CAP_310|CAP_312), short STREAM token match in stream_probe
    - tested vs local 313.70 server: handshake caps 0x8199; plain stream HTTP 200; look QUIC stream HTTP 200 (50 KB in 96 ms)
    - echo 200000B incomplete on both 312 and pre-312 baselines (CLI harness: flow control) — not a 312 regression
-5. TODO: WAYS/lostAgain ignored (timing/odds only, single path), PROBE round 0 (5.4) not implemented,
-   brief send side not implemented (this client sends no datagrams), FULL stream layer 312 self-test
-   (lossy link) still to do before calling CAP_312 solid.
+5. ✅ WAYS (read_ways → conn.ways/ passed()), AGAIN → lost_again
+6. ✅ CAP_BRIEF (25): FIELD_BRIEF 0x05 parse + whole() reconstruction (near by sends/reached/missing),
+   CAPABILITIES += CAP_BRIEF; local tunnel test: brief report parsed (ctr 0x8000000000000001, packets 2, bytes 148, hold 109)
+7. TODO: PROBE round 0 (5.4), brief send side, CAP_WAITS/CAP_PROBED/CAP_DATAGRAM_PACKET/CAP_TWO_KEYS/
+   CAP_BACK/CAP_ELSEWHERE/CAP_NAMED/CAP_THIRDS/CAP_RUNS/CAP_OUTSIDERS, CAP_ALONG (17), 1-RTT pieces (0+24),
+   lossy-link self test of 312
 6. then: pieces (0/24), cap 17/19/21/25, cap 12/16 ...
 
 ## Test harness
