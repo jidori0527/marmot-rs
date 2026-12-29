@@ -59,7 +59,8 @@ pub const CAP_RUNS: u64 = 1 << 26;
 pub const CAP_OUTSIDERS: u64 = 1 << 27;
 /// What the Go build announces.  A peer that announces CAP_PQ must run the
 /// ML-KEM exchange next; this crate can leave it out (`Initiator::announce`).
-pub const CAPABILITIES: u64 = CAP_PQ | CAP_STREAM | CAP_DATAGRAM | CAP_310 | CAP_312 | CAP_BRIEF;
+pub const CAPABILITIES: u64 =
+        CAP_PQ | CAP_STREAM | CAP_DATAGRAM | CAP_310 | CAP_312 | CAP_TWO_KEYS | CAP_WAITS | CAP_PROBED | CAP_BRIEF;
 
 /// The header of a data packet: session id and counter (PROTOCOL.md 4).
 pub const HEADER_SIZE: usize = 12;

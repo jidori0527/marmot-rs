@@ -226,8 +226,9 @@ impl ClientHandshake {
         server_name: &str,
         quic_params: Vec<u8>,
         shape: Shape,
+        one_key: bool,
     ) -> Result<(ClientHandshake, Vec<Vec<u8>>), QuicError> {
-        Self::start_with_path(tmpl, psk, server_name, quic_params, shape, None)
+        Self::start_with_path(tmpl, psk, server_name, quic_params, shape, None, one_key)
     }
 
     /// Start the handshake of a further path of an existing session: the
@@ -241,8 +242,17 @@ impl ClientHandshake {
         shape: Shape,
         sid: u32,
         path: u8,
+        one_key: bool,
     ) -> Result<(ClientHandshake, Vec<Vec<u8>>), QuicError> {
-        Self::start_with_path(tmpl, psk, server_name, quic_params, shape, Some((sid, path)))
+        Self::start_with_path(
+            tmpl,
+            psk,
+            server_name,
+            quic_params,
+            shape,
+            Some((sid, path)),
+            one_key,
+        )
     }
 
     fn start_with_path(
@@ -252,6 +262,7 @@ impl ClientHandshake {
         quic_params: Vec<u8>,
         shape: Shape,
         join: Option<(u32, u8)>,
+        one_key: bool,
     ) -> Result<(ClientHandshake, Vec<Vec<u8>>), QuicError> {
         let mut rng = StdRng::from_entropy();
         let mut hybrid = HybridInitiator::new(psk);
@@ -273,6 +284,16 @@ impl ClientHandshake {
         payload.extend_from_slice(&init.sealed);
         let mut hybrid_key = init.kem_key.clone();
         hybrid_key.extend_from_slice(&init.x25519);
+        // With CapTwoKeys the X25519 share is a key of its own, as a
+        // browser's is, which nothing uses (PROTOCOL.md 8.2).
+        let x25519_share: Vec<u8> = if one_key {
+            init.x25519.to_vec()
+        } else {
+            use x25519_dalek::{PublicKey, StaticSecret};
+            let mut sk = [0u8; 32];
+            rng.fill_bytes(&mut sk);
+            PublicKey::from(&StaticSecret::from(sk)).to_bytes().to_vec()
+        };
         let hello = tmpl
             .build(
                 &super::hello::Fill {
@@ -280,7 +301,7 @@ impl ClientHandshake {
                     session_id: Vec::new(),
                     server_name: server_name.to_string(),
                     hybrid_key,
-                    x25519_key: init.x25519.to_vec(),
+                    x25519_key: x25519_share,
                     quic_params,
                     ech_payload: ech_body(cfg[0], &enc, &payload),
                 },

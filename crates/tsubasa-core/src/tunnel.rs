@@ -64,6 +64,10 @@ struct PathState {
     sends: VecDeque<(u64, Instant)>,
     rtt_us: u64,
     min_rtt_us: u64,
+    /// Which of the last 128 numbers have come (CapProbed), newest at bit 0 of came[0].
+    came: [u64; 2],
+    /// A PROBE came since the last report: the next one says which came.
+    coded: bool,
     last_ack_number: Option<u64>,
     last_ack_packets: u64,
     last_ack_bytes: u64,
@@ -93,6 +97,8 @@ impl PathState {
             sends: VecDeque::new(),
             rtt_us: 0,
             min_rtt_us: 0,
+            came: [0; 2],
+            coded: false,
             last_ack_number: None,
             missing: 0,
             reached: 0,
@@ -115,6 +121,21 @@ impl PathState {
             self.sends.pop_front();
         }
         self.sends.push_back((ctr, now));
+    }
+
+    /// The newest number moved on by `by`, and is there.
+    fn come(&mut self, by: u64) {
+        if by < 64 {
+            self.came = [
+                self.came[0] << by,
+                (self.came[1] << by) | (self.came[0] >> (64 - by)),
+            ];
+        } else if by < 128 {
+            self.came = [0, self.came[0] << (by - 64)];
+        } else {
+            self.came = [0, 0];
+        }
+        self.came[0] |= 1;
     }
 
     fn on_ack(&mut self, counter: u64, packets: u64, bytes: u64, held_us: u32, now: Instant) {
@@ -282,7 +303,7 @@ impl Tunnel {
         let sni = { let s = sni.trim(); if s.is_empty() { "www.cloudflare.com" } else { s } };
         let tmpl = chrome_quic().map_err(|e| format!("chrome template: {e}"))?;
         let (mut hs, flight) =
-            ClientHandshake::start(&tmpl, psk, sni, chrome_quic_params(), Shape::default())
+            ClientHandshake::start(&tmpl, psk, sni, chrome_quic_params(), Shape::default(), true)
                 .map_err(|e| format!("start look handshake: {e}"))?;
         for d in &flight {
             sock.send(d).map_err(|e| format!("send hello: {e}"))?;
@@ -558,7 +579,18 @@ impl Tunnel {
             self.fields.want_hops = false;
         }
         let owed = self.paths.get(path).map(|p| p.recv_owed).unwrap_or(false);
-        if owed && out.len() + frame::FIELD_ACK_LEN + 2 <= room {
+        let with_came = self
+            .paths
+            .get(path)
+            .map(|p| p.coded && p.came != [0u64; 2])
+            .unwrap_or(false);
+        let needed = frame::FIELD_ACK_LEN
+            + if with_came { frame::FIELD_CAME_LEN } else { 0 }
+            + 2;
+        if owed && out.len() + needed <= room {
+            if with_came {
+                self.paths[path].coded = false;
+            }
             let now = Instant::now();
             let p = &mut self.paths[path];
             p.recv_owed = false;
@@ -572,6 +604,7 @@ impl Tunnel {
                 ),
                 None => (0, 0),
             };
+            let came = if with_came { Some(p.came) } else { None };
             out.extend_from_slice(&frame::build_field_report(
                 path as u8,
                 p.high_ctr,
@@ -579,6 +612,7 @@ impl Tunnel {
                 p.recv_bytes,
                 recv_at,
                 held,
+                came,
             ));
         }
         out
@@ -867,8 +901,21 @@ impl Tunnel {
             let st = &mut self.paths[path];
             st.recv += 1;
             st.recv_bytes += pkt.len() as u64;
-            st.high_ctr = raw_ctr;
-            st.high_at = Some(now);
+            {
+                let num = pk.number;
+                let high_num = crypto::parse_counter(st.high_ctr).number;
+                if st.recv == 1 || num > high_num {
+                    let ahead = if st.recv == 1 { 1 } else { num - high_num };
+                    st.come(ahead);
+                    st.high_ctr = raw_ctr;
+                    st.high_at = Some(now);
+                } else {
+                    let d = high_num.saturating_sub(num);
+                    if d < 128 {
+                        st.came[(d / 64) as usize] |= 1 << (d % 64);
+                    }
+                }
+            }
             let due = st
                 .last_report
                 .map(|t| every > 0 && now.saturating_duration_since(t) >= Duration::from_micros(every))
@@ -1060,6 +1107,12 @@ impl Tunnel {
             Frame::Stream { token, data, .. } => {
                 streams.push((token, data));
             }
+            Frame::Probe { .. } => {
+                if self.session.has(crypto::CAP_PROBED) {
+                    self.paths[rx_path].coded = true;
+                }
+            }
+            Frame::ProbeReq { .. } => {}
             Frame::Ack {
                 path,
                 counter,
@@ -1153,6 +1206,7 @@ fn extra_path_handshake(
         Shape::default(),
         sid,
         path,
+        true,
     ) {
         Ok(v) => v,
         Err(_) => return false,

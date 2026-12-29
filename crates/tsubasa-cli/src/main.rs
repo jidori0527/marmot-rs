@@ -25,6 +25,7 @@ struct Args {
     stream_echo: usize,
     tunnel: bool,
     paths: usize,
+    two_keys: bool,
 }
 
 fn parse_args() -> Args {
@@ -41,6 +42,7 @@ fn parse_args() -> Args {
         stream_echo: 0,
         tunnel: false,
         paths: 1,
+        two_keys: false,
     };
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -48,6 +50,11 @@ fn parse_args() -> Args {
         let k = argv[i].as_str();
         if k == "--tunnel" {
             a.tunnel = true;
+            i += 1;
+            continue;
+        }
+        if k == "--two-keys" {
+            a.two_keys = true;
             i += 1;
             continue;
         }
@@ -104,7 +111,7 @@ fn main() {
         return;
     }
     let (session, shaper) = if args.look_quic {
-        look_handshake(&sock, psk, &args.look_name)
+        look_handshake(&sock, psk, &args.look_name, !args.two_keys)
     } else {
         (handshake(&sock, psk, args.caps), None)
     };
@@ -211,11 +218,12 @@ fn look_handshake(
     sock: &UdpSocket,
     psk: [u8; 32],
     sni: &str,
+    one_key: bool,
 ) -> (Session, Option<tsubasa_core::mimic::DataShaper>) {
     use tsubasa_core::mimic::{chrome_quic, chrome_quic_params, ClientHandshake, DataShaper, Shape};
     let tmpl = chrome_quic().expect("chrome template");
     let (mut hs, flight) =
-        ClientHandshake::start(&tmpl, psk, sni, chrome_quic_params(), Shape::default())
+        ClientHandshake::start(&tmpl, psk, sni, chrome_quic_params(), Shape::default(), one_key)
             .expect("start look handshake");
     for d in &flight {
         sock.send(d).expect("send");

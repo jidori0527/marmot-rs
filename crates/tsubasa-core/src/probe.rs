@@ -20,7 +20,7 @@ pub fn look_rtt(server: &str, psk: [u8; 32], sni: &str, timeout: Duration) -> Op
     sock.connect(server).ok()?;
     let tmpl = chrome_quic().ok()?;
     let (mut hs, flight) =
-        ClientHandshake::start(&tmpl, psk, sni, chrome_quic_params(), Shape::default()).ok()?;
+        ClientHandshake::start(&tmpl, psk, sni, chrome_quic_params(), Shape::default(), true).ok()?;
     let start = Instant::now();
     for d in &flight {
         sock.send(d).ok()?;

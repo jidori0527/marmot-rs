@@ -66,9 +66,14 @@ This crate currently speaks the 310.34 forms (CAP_PQ|CAP_STREAM|CAP_DATAGRAM); i
 5. ✅ WAYS (read_ways → conn.ways/ passed()), AGAIN → lost_again
 6. ✅ CAP_BRIEF (25): FIELD_BRIEF 0x05 parse + whole() reconstruction (near by sends/reached/missing),
    CAPABILITIES += CAP_BRIEF; local tunnel test: brief report parsed (ctr 0x8000000000000001, packets 2, bytes 148, hold 109)
-7. TODO: PROBE round 0 (5.4), brief send side, CAP_WAITS/CAP_PROBED/CAP_DATAGRAM_PACKET/CAP_TWO_KEYS/
-   CAP_BACK/CAP_ELSEWHERE/CAP_NAMED/CAP_THIRDS/CAP_RUNS/CAP_OUTSIDERS, CAP_ALONG (17), 1-RTT pieces (0+24),
-   lossy-link self test of 312
+7. ✅ CAP_TWO_KEYS (16): browser-like hello — X25519 key share a key of its own (random X25519 pubkey),
+   CLI --two-keys; default stays one-key hello (server takes both). CAPABILITIES += CAP_TWO_KEYS
+8. ✅ CAP_WAITS (18) announced (no idle timeout set = keeps its end), ✅ CAP_PROBED (21): per-path
+   came [u64;2] bitmap (come/shift on gaps), coded set by Frame::Probe, report field +16 bytes
+   (FIELD_CAME_LEN); CAPABILITIES = 0x2258199
+9. TODO: PROBE round 0 (5.4), brief send side, CAP_DATAGRAM_PACKET(19)/CAP_ANY_CUT(20)/CAP_ELSEWHERE(22)/
+   CAP_NAMED(23)/CAP_THIRDS(24)/CAP_RUNS(26)/CAP_OUTSIDERS(27)/CAP_BACK(12), CAP_ALONG (17),
+   1-RTT pieces (0+24), lossy-link self test of 312
 6. then: pieces (0/24), cap 17/19/21/25, cap 12/16 ...
 
 ## Test harness

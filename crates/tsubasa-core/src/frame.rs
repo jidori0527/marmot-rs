@@ -30,6 +30,7 @@ pub const FIELD_EVERY: u8 = 0x17;
 pub const FIELD_BRIEF: u8 = 0x05;
 pub const FIELD_ACK_LEN: usize = 37;
 pub const FIELD_BRIEF_LEN: usize = 17;
+pub const FIELD_CAME_LEN: usize = 16;
 
 /// The number nearest to `by` whose last `bits` are those of `low`.
 pub fn near(by: u64, low: u64, bits: u32) -> u64 {
@@ -526,16 +527,30 @@ pub fn build_field_report(
     bytes: u64,
     received_at: u64,
     held: u32,
+    came: Option<[u64; 2]>,
 ) -> Vec<u8> {
-    let mut v = Vec::with_capacity(FIELD_ACK_LEN + 2);
+    let mut v = Vec::with_capacity(FIELD_ACK_LEN + FIELD_CAME_LEN + 2);
     v.push(FIELD_REPORT);
-    v.push(FIELD_ACK_LEN as u8);
+    let len = if came.is_some() {
+        FIELD_ACK_LEN + FIELD_CAME_LEN
+    } else {
+        FIELD_ACK_LEN
+    };
+    v.push(len as u8);
     v.push(path);
     v.extend_from_slice(&counter.to_be_bytes());
     v.extend_from_slice(&packets.to_be_bytes());
     v.extend_from_slice(&bytes.to_be_bytes());
     v.extend_from_slice(&received_at.to_be_bytes());
     v.extend_from_slice(&held.to_be_bytes());
+    if let Some(c) = came {
+        if c != [0u64; 2] {
+            v.extend_from_slice(&c[0].to_be_bytes());
+            v.extend_from_slice(&c[1].to_be_bytes());
+        } else {
+            v[1] = FIELD_ACK_LEN as u8;
+        }
+    }
     v
 }
 
