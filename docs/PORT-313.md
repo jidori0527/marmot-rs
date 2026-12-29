@@ -40,6 +40,7 @@ This crate currently speaks the 310.34 forms (CAP_PQ|CAP_STREAM|CAP_DATAGRAM); i
    0x14 WREPAIR, 0x15 COPY, short forms 0x18 LAST (STREAM + member), 0x1C LREPAIR; stripes of datagrams and of
    "beside a download" separated (two open stripes per path), whole-coded stripe repairs, per-path progress,
    report >32 stripes. This is the big one: stripe.rs/tally.rs/conn.rs/wire.rs.
+   - 3a wire.rs: all 312 frame types parse ✅ (F_BMEMBER…, brief/uncut, LAST→STREAM+MEMBER, LREPAIR seed) — tests frames_312_parse
 4. **PROBE round 0** when a length stops arriving (5.4) — tunnel/keepalive logic.
 5. **faketcp TCP-header re-assembly (section 9)** — not needed: this client is UDP only.
 
